@@ -16,8 +16,8 @@ Provide a local Model Context Protocol (MCP) bridge and anti-tab-sleep utility f
 |---|---|
 | `storage` | Stores user preferences, per-tool AI permission toggles, safety caps (max notional USD, max leverage, kill switch), locally generated `VEST_MCP_TOKEN`, and a 50-entry local AI audit log. |
 | `alarms` | Runs a lightweight 1-minute periodic sweep in the MV3 service worker to ensure `autoDiscardable: false` remains active on open Vest Markets tabs when Anti-Tab-Sleep is enabled. |
-| `tabs` | Detects active `https://next.vestmarkets.com/*` tabs, sets `autoDiscardable: false` to prevent Chrome from discarding/sleeping the tab, and broadcasts updated settings from Popup/Options to open Vest tabs. |
-| `host_permissions: https://next.vestmarkets.com/*` | Injects the minimal MCP session bridge, Anti-Tab-Sleep Wake Lock controller, optional in-page write-confirmation `<dialog>`, and optional KINFX promo pill strictly on Vest Markets. |
+| `host_permissions: https://next.vestmarkets.com/*` | Injects the minimal MAIN/ISOLATED MCP session bridge (over a private `MessageChannel` `MessagePort`), Anti-Tab-Sleep Wake Lock controller, and optional KINFX promo pill strictly on Vest Markets, and manages `autoDiscardable: false` on Vest tabs. |
+| `host_permissions: https://server-prod.hz.vestmarkets.com/*` | Allows the MV3 service worker to fetch public Vest `/v2/*` market data (tickers, orderbook depth, K-line candles, funding rates) directly without touching the page DOM. |
 
 ## Store Listing Description (English)
 **Vest MCP Bridge (Unofficial)** is a lightweight, privacy-first Chrome extension and companion local MCP server that connects AI agents (Claude Desktop, Cursor, Hermes Agent, and WebMCP clients) to your active Vest Markets tab — without injecting bloated trading panels into the page.
@@ -27,7 +27,7 @@ Provide a local Model Context Protocol (MCP) bridge and anti-tab-sleep utility f
 - **Granular AI Permissions**:
   - **9 Read-Only Tools (Default ON)**: Workspace state, accounts/balances, open positions, open orders, trade history, 24h tickers, orderbook depth, K-line candles, and funding rates.
   - **5 Write / Execution Tools (Default OFF — Explicit Opt-In)**: Place order, cancel order, close/reduce position, set/modify TP/SL or Auto-BE, and switch symbol/workspace.
-- **Execution Safety Guardrails**: Configurable max order USD notional cap, max leverage cap, optional native in-page confirmation modal before any write action, local 50-entry audit log, and an instant **1-click Emergency Kill Switch**.
+- **Execution Safety Guardrails**: Configurable max order USD notional cap, max leverage cap, isolated extension-owned confirmation popup window before any write action, local 50-entry audit log, and an instant **1-click Emergency Kill Switch**.
 - **Anti-Tab-Sleep**: Keeps your Vest Markets tab from being discarded or throttled by Chrome (`autoDiscardable: false` + Screen Wake Lock + lightweight Web Lock, zero audio, minimal CPU).
 - **Optional KINFX Partner Code Helper (Affiliate Disclosure)**: Transparent, opt-in 1-click helper pill for Vest partner code `KINFX` (10% OFF Eval / 5% OFF Instant). Never overwrites a code you typed and can be turned off anytime in Settings.
 
@@ -41,7 +41,7 @@ Provide a local Model Context Protocol (MCP) bridge and anti-tab-sleep utility f
 - **細緻 AI 工具權限控制**：
   - **9 項唯讀工具（預設開啟）**：工作區狀態、帳戶餘額與淨值、持倉、掛單、成交紀錄、24 小時行情、深度盤口、K 線及資金費率。
   - **5 項寫入／執行工具（預設關閉，須手動啟用）**：下單、撤單、平倉／減倉、設定止盈止蝕／自動保本（Auto-BE）、切換品種。
-- **交易安全護欄**：支援單筆最高名義金額（美元）上限、最高槓桿上限、執行前頁面內原生確認對話框、本機 50 筆審計紀錄，以及一鍵**緊急停止開關（Kill Switch）**。
+- **交易安全護欄**：支援單筆最高名義金額（美元）上限、最高槓桿上限、執行前由擴充功能獨立開啟的確認視窗（頁面腳本無法存取）、本機 50 筆審計紀錄，以及一鍵**緊急停止開關（Kill Switch）**。
 - **防分頁休眠**：防止 Chrome 在背景回收或節流 Vest 分頁（結合 `autoDiscardable: false`、Screen Wake Lock 及輕量 Web Lock，無音訊、極低 CPU 耗用）。
 - **可選 KINFX 合作夥伴優惠碼助手（聯盟披露）**：透明披露的 KINFX 優惠碼一鍵套用按鈕（考核 9 折／即時資金 95 折），絕不覆寫用戶已輸入的代碼，隨時可於設定關閉。
 

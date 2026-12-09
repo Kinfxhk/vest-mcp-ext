@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>Confirm AI Write Action — Vest MCP Bridge</title>
+  <link rel="stylesheet" href="confirm.css">
+</head>
+<body>
+  <main class="confirm-shell">
+    <header class="confirm-head">
+      <h1 id="txt-title">Confirm AI Write Action</h1>
+      <span class="badge">Extension-Isolated</span>
+    </header>
+    <section class="confirm-body">
+      <p id="txt-subtitle">An AI agent requested the following action on your Vest Markets account:</p>
+      <div class="tool-banner">
+        <span class="tool-label">Tool</span>
+        <code id="txt-tool-name">—</code>
+      </div>
+      <pre id="txt-args" class="args-pre">{}</pre>
+    </section>
+    <footer class="confirm-actions">
+      <button type="button" id="btn-reject" class="btn btn-reject" autofocus>Reject (Safe)</button>
+      <button type="button" id="btn-approve" class="btn btn-approve">Approve &amp; Execute</button>
+    </footer>
+  </main>
+  <script type="module" src="confirm.js"></script>
+</body>
+</html>

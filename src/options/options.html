@@ -84,8 +84,8 @@
 
           <label class="row-control" for="opt-webmcp">
             <div>
-              <strong id="txt-webmcp-label">Expose WebMCP (navigator.modelContext / __VEST_MCP__)</strong>
-              <small id="txt-webmcp-desc">Allows in-page WebMCP clients to call enabled tools subject to the same permissions and guardrails.</small>
+              <strong id="txt-webmcp-label">Expose WebMCP (Read-Only, Opt-In)</strong>
+              <small id="txt-webmcp-desc">Warning: exposes READ-ONLY tools to in-page scripts via navigator.modelContext / __VEST_MCP__. Write/execution tools are always blocked for WebMCP.</small>
             </div>
             <input type="checkbox" id="opt-webmcp">
           </label>
@@ -147,8 +147,8 @@
 
           <label class="row-control" for="opt-require-confirm">
             <div>
-              <strong id="txt-require-confirm">Require In-Page Confirmation Modal</strong>
-              <small id="txt-require-confirm-desc">Display a native confirmation dialog on the Vest tab before executing any write tool.</small>
+              <strong id="txt-require-confirm">Require Extension Confirmation Window</strong>
+              <small id="txt-require-confirm-desc">Open an isolated extension-owned confirmation popup window (inaccessible to page scripts) before executing any write tool.</small>
             </div>
             <input type="checkbox" id="opt-require-confirm">
           </label>

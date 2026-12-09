@@ -8,18 +8,56 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-test('manifest.json and _locales comply with Chrome Web Store hard limits', () => {
+test('manifest.json and _locales comply with Chrome Web Store hard limits and minimal permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.default_locale, 'en');
-  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'tabs']);
-  assert.deepEqual(manifest.host_permissions, ['https://next.vestmarkets.com/*']);
+  assert.deepEqual(manifest.permissions, ['storage', 'alarms']);
+  assert.deepEqual(manifest.host_permissions, [
+    'https://next.vestmarkets.com/*',
+    'https://server-prod.hz.vestmarkets.com/*',
+  ]);
+
+  // MAIN-world bridge declared directly in content_scripts at document_start
+  const mainCs = manifest.content_scripts.find((c) => c.world === 'MAIN');
+  assert.ok(mainCs, 'MAIN-world content_script must be declared in manifest');
+  assert.equal(mainCs.run_at, 'document_start');
+  assert.deepEqual(mainCs.js, ['src/content/vest-page-bridge.js']);
+
+  // web_accessible_resources uses dynamic URLs and never exposes removed/MAIN scripts
+  assert.equal(manifest.web_accessible_resources[0].use_dynamic_url, true);
+  assert.equal(manifest.web_accessible_resources[0].resources.includes('src/content/vest-page-bridge.js'), false);
+  assert.equal(manifest.web_accessible_resources[0].resources.includes('src/content/confirm-modal.js'), false);
 
   for (const locale of ['en', 'zh_TW']) {
     const msgs = JSON.parse(fs.readFileSync(path.join(ROOT, `_locales/${locale}/messages.json`), 'utf8'));
     assert.ok(msgs.extName.message.length <= 75, `${locale} name too long`);
     assert.ok(msgs.extDesc.message.length <= 132, `${locale} description too long`);
   }
+});
+
+test('security invariants: zero window CustomEvent nonce IPC and zero in-page <dialog> confirmation', () => {
+  const mainJs = fs.readFileSync(path.join(ROOT, 'src/content/main.js'), 'utf8');
+  const bridgeJs = fs.readFileSync(path.join(ROOT, 'src/content/vest-page-bridge.js'), 'utf8');
+  const swJs = fs.readFileSync(path.join(ROOT, 'src/background/service-worker.js'), 'utf8');
+
+  // Zero CustomEvent IPC or DOM nonce leak
+  for (const [label, code] of [
+    ['main.js', mainJs],
+    ['vest-page-bridge.js', bridgeJs],
+  ]) {
+    assert.equal(/new\s+CustomEvent\s*\(/.test(code), false, `CustomEvent IPC forbidden in ${label}`);
+    assert.equal(/vmbNonce|data-vmb-nonce|bridgeNonce/.test(code), false, `Nonce leak pattern found in ${label}`);
+    assert.equal(/vmb:api-request|vmb:api-response/.test(code), false, `Window API event forbidden in ${label}`);
+  }
+
+  // Extension-owned confirmation popup window (zero in-page <dialog>)
+  assert.equal(fs.existsSync(path.join(ROOT, 'src/content/confirm-modal.js')), false, 'In-page confirm-modal.js must be removed');
+  assert.equal(fs.existsSync(path.join(ROOT, 'src/confirm/confirm.html')), true, 'Missing src/confirm/confirm.html');
+  assert.equal(fs.existsSync(path.join(ROOT, 'src/confirm/confirm.js')), true, 'Missing src/confirm/confirm.js');
+  assert.equal(/showModal|<dialog/.test(mainJs), false, 'In-page <dialog> forbidden in content script');
+  assert.equal(/chrome\.windows\s*\.create/.test(swJs), true, 'Service worker must open extension confirmation window');
+  assert.equal(/isConfirmPageSender/.test(swJs), true, 'Service worker must verify confirm page sender');
 });
 
 test('source files contain zero forbidden LQKINFX strings and zero remote script URLs', () => {
@@ -74,4 +112,5 @@ test('CWS ZIP exists and has manifest.json at archive root', () => {
   assert.equal(fs.existsSync(zipPath), true, 'Missing dist/vest-mcp-ext-cws.zip');
   const listing = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).split('\n');
   assert.equal(listing.includes('manifest.json'), true, 'manifest.json must be at ZIP root');
+  assert.equal(listing.includes('src/confirm/confirm.html'), true, 'confirm.html must be packaged in ZIP');
 });

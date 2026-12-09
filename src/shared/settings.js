@@ -38,7 +38,7 @@ export function createDefaultSettings(token = '') {
     },
     mcp: {
       localBridgeEnabled: true,
-      webMcpEnabled: true,
+      webMcpEnabled: false, // Explicit opt-in only; read-only tools only
       port: DEFAULT_MCP_PORT,
       token: token || generateAuthToken(),
     },

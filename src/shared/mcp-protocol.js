@@ -25,10 +25,10 @@ export function makeJsonRpcError(id, code, message, data = undefined) {
 /**
  * List tools currently enabled by settings (or all tools if includeDisabled=true).
  */
-export function listEnabledTools(settings, { includeDisabled = false } = {}) {
+export function listEnabledTools(settings, { includeDisabled = false, source = 'local-mcp' } = {}) {
   return TOOL_DEFINITIONS.filter((tool) => {
     if (includeDisabled) return true;
-    return evaluateToolPermission(tool.name, settings).allowed;
+    return evaluateToolPermission(tool.name, settings, { source }).allowed;
   }).map((tool) => ({
     name: tool.name,
     description: tool.description,
@@ -83,7 +83,7 @@ export function createMcpRouter({
 
     if (method === 'tools/list') {
       const settings = typeof getSettings === 'function' ? await getSettings() : null;
-      const tools = listEnabledTools(settings);
+      const tools = listEnabledTools(settings, { source: meta.source || 'local-mcp' });
       return makeJsonRpcResult(id, { tools });
     }
 

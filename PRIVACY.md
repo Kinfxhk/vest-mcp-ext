@@ -11,7 +11,9 @@
 - All extension settings, granular AI tool permissions, safety caps, and the local 50-entry AI audit log are stored exclusively in `chrome.storage.local` on your device.
 
 ## 2. Vest Session Token Handling
-- To execute user-permitted read or write MCP tools on `https://next.vestmarkets.com`, the extension observes `Authorization: Bearer` headers sent to `https://api-gateway.hz.vestmarkets.com` strictly inside a private, ephemeral in-memory closure in your active browser tab.
+- To execute user-permitted read or write MCP tools on `https://next.vestmarkets.com`, the extension observes `Authorization: Bearer` headers sent to `https://api-gateway.hz.vestmarkets.com` strictly inside a private, ephemeral in-memory closure in your active browser tab, communicating with the isolated extension context over a private `MessageChannel` `MessagePort` (zero page-observable `window` events or nonces).
+- Public market data (`/v2/ticker/24hr`, `/v2/ticker/latest`, `/v2/depth`, `/v2/klines`) is fetched directly by the extension's MV3 service worker from `https://server-prod.hz.vestmarkets.com`.
+- Write confirmation prompts open in an isolated extension-owned popup window (`chrome-extension://`) inaccessible to page scripts.
 - Tokens are **never** written to disk, **never** stored in `chrome.storage`, **never** logged in the audit log, and **never** transmitted to any third-party server.
 - Local MCP communication occurs exclusively over loopback (`ws://127.0.0.1:<port>`) authenticated by a locally generated 256-bit random `VEST_MCP_TOKEN`.
 

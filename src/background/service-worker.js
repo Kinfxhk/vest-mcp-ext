@@ -1,6 +1,7 @@
 // Vest MCP Bridge — MV3 Background Service Worker
 import { ALARM_NAMES, MSG, STORAGE_KEYS, VEST_APP_ORIGIN } from '../shared/constants.js';
-import { appendAuditEntry } from '../shared/guardrails.js';
+import { appendAuditEntry, redactArgsForAudit } from '../shared/guardrails.js';
+import { fetchPublicMarketApi } from '../shared/public-market-api.js';
 import {
   generateAuthToken,
   loadSettingsFromStorage,
@@ -8,9 +9,73 @@ import {
 } from '../shared/settings.js';
 
 const VEST_TAB_PATTERN = `${VEST_APP_ORIGIN}/*`;
+const CONFIRM_TIMEOUT_MS = 60_000;
 
 // Live tab status map (in-memory per SW lifetime; refreshed on heartbeat/status updates)
 const tabStatuses = new Map(); // tabId -> { url, symbol, hasSession, keepAwakeRunning, wsStatus, updatedAt }
+
+// Pending extension-owned write confirmations (page DOM has ZERO access)
+const pendingConfirmations = new Map(); // reqId -> { toolName, args, locale, resolve, timer, windowId }
+
+function isConfirmPageSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  const confirmPrefix = chrome.runtime.getURL('src/confirm/confirm.html');
+  return typeof sender.url === 'string' && sender.url.startsWith(confirmPrefix);
+}
+
+function settleConfirmation(reqId, approved) {
+  const entry = pendingConfirmations.get(reqId);
+  if (!entry) return false;
+  pendingConfirmations.delete(reqId);
+  clearTimeout(entry.timer);
+  const winId = entry.windowId;
+  entry.resolve(approved === true);
+  if (typeof winId === 'number') {
+    chrome.windows.remove(winId).catch(() => {});
+  }
+  return true;
+}
+
+async function openConfirmationWindow({ toolName, args, locale = 'en' }) {
+  const reqId =
+    typeof crypto?.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      settleConfirmation(reqId, false);
+    }, CONFIRM_TIMEOUT_MS);
+
+    const entry = {
+      toolName: String(toolName || 'unknown'),
+      args: redactArgsForAudit(args),
+      locale: locale === 'zh_TW' ? 'zh_TW' : 'en',
+      resolve,
+      timer,
+      windowId: null,
+    };
+    pendingConfirmations.set(reqId, entry);
+
+    const url = chrome.runtime.getURL(`src/confirm/confirm.html?reqId=${encodeURIComponent(reqId)}`);
+    chrome.windows
+      .create({
+        url,
+        type: 'popup',
+        width: 440,
+        height: 520,
+        focused: true,
+      })
+      .then((win) => {
+        if (pendingConfirmations.has(reqId) && typeof win?.id === 'number') {
+          entry.windowId = win.id;
+        }
+      })
+      .catch(() => {
+        settleConfirmation(reqId, false);
+      });
+  });
+}
 
 async function getAuditLog() {
   const res = await chrome.storage.local.get(STORAGE_KEYS.AUDIT_LOG);
@@ -131,8 +196,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabStatuses.delete(tabId);
 });
 
+chrome.windows.onRemoved.addListener((windowId) => {
+  for (const [reqId, entry] of pendingConfirmations.entries()) {
+    if (entry.windowId === windowId) {
+      entry.windowId = null; // already closed
+      settleConfirmation(reqId, false);
+    }
+  }
+});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return false;
+  if (sender?.id !== chrome.runtime.id) return false;
 
   (async () => {
     switch (msg.type) {
@@ -189,6 +264,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.CLEAR_AUDIT_LOG: {
         await setAuditLog([]);
         sendResponse({ ok: true });
+        return;
+      }
+
+      case MSG.PUBLIC_API_FETCH: {
+        const result = await fetchPublicMarketApi(msg.op, msg.payload || {});
+        sendResponse(result);
+        return;
+      }
+
+      case MSG.REQUEST_WRITE_CONFIRM: {
+        const approved = await openConfirmationWindow({
+          toolName: msg.toolName,
+          args: msg.args,
+          locale: msg.locale,
+        });
+        sendResponse({ ok: true, approved });
+        return;
+      }
+
+      case MSG.GET_CONFIRM_REQUEST: {
+        if (!isConfirmPageSender(sender)) {
+          sendResponse({ ok: false, error: 'FORBIDDEN' });
+          return;
+        }
+        const entry = pendingConfirmations.get(String(msg.reqId || ''));
+        if (!entry) {
+          sendResponse({ ok: false, error: 'NOT_FOUND' });
+          return;
+        }
+        sendResponse({
+          ok: true,
+          request: {
+            toolName: entry.toolName,
+            args: entry.args,
+            locale: entry.locale,
+          },
+        });
+        return;
+      }
+
+      case MSG.RESOLVE_WRITE_CONFIRM: {
+        if (!isConfirmPageSender(sender)) {
+          sendResponse({ ok: false, error: 'FORBIDDEN' });
+          return;
+        }
+        const settled = settleConfirmation(String(msg.reqId || ''), msg.approved === true);
+        sendResponse({ ok: settled });
         return;
       }
 

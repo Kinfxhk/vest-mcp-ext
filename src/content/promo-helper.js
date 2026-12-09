@@ -8,8 +8,23 @@
 import { PARTNER_CODE } from '../shared/constants.js';
 import { t } from '../shared/i18n.js';
 
+const PROMO_URL_RE =
+  /\/(checkout|purchase|buy|order|billing|payment|signup|sign-up|register|referral|refer|r\/|challenge|eval|evaluation|instant|fund|plan|pricing|account\/new)/i;
+const PROMO_QUERY_RE = /[?&](?:promo|coupon|ref|referral|code)=/i;
+
 const COUPON_HINT_RE =
-  /promo|coupon|referr?al|voucher|discount|partner[\s_-]?code|affiliate|invite|優惠|折扣|推薦|推荐|合作碼|合作码|邀請|邀请|优惠/i;
+  /(?:promo|coupon|referr?al|voucher|partner|affiliate)[\s_-]*(?:code)?|discount[\s_-]*code|invite[\s_-]*code|優惠碼|优惠码|折扣碼|折扣码|推薦碼|推荐码|合作碼|合作码|邀請碼|邀请码/i;
+
+export function isPromoEligibleUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.pathname.startsWith('/trade/')) return false;
+    return PROMO_URL_RE.test(u.pathname) || PROMO_QUERY_RE.test(u.search);
+  } catch {
+    return PROMO_URL_RE.test(rawUrl) || PROMO_QUERY_RE.test(rawUrl);
+  }
+}
 
 export function isPromoInputHint(hints) {
   const joined = (Array.isArray(hints) ? hints : []).filter(Boolean).join(' | ');
@@ -161,7 +176,8 @@ export function createPromoHelper({
     if (!running) return;
     const d = typeof doc === 'function' ? doc() : doc;
     const settings = typeof getSettings === 'function' ? getSettings() : null;
-    if (!d || !settings?.promoHelper?.enabled) {
+    const href = d?.location?.href || '';
+    if (!d || !settings?.promoHelper?.enabled || (href && !isPromoEligibleUrl(href))) {
       removeAllPills(d);
       return;
     }

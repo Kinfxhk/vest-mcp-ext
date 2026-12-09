@@ -1,9 +1,24 @@
 // Zero-dependency RFC 6455 WebSocket Server bound strictly to 127.0.0.1
-// Authenticates every upgrade request via constant-time VEST_MCP_TOKEN comparison.
+// Security controls:
+// - Rejects any web Origin header (only allows chrome-extension://<32-char-id> or absent Origin for CLI/Node tests) with HTTP 403.
+// - Authenticates every upgrade request via constant-time VEST_MCP_TOKEN comparison.
+// - Enforces a strict max WebSocket payload size (default 1 MiB), closing with RFC 6455 code 1009 if exceeded.
 import crypto from 'node:crypto';
 import http from 'node:http';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const CHROME_EXT_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/i;
+
+export const MAX_WS_PAYLOAD_BYTES = 1024 * 1024; // 1 MiB
+
+export function isAllowedWsOrigin(originHeader) {
+  // Non-browser CLI / Node test clients omit Origin; token auth still applies.
+  if (originHeader === undefined || originHeader === null || originHeader === '') {
+    return true;
+  }
+  if (typeof originHeader !== 'string') return false;
+  return CHROME_EXT_ORIGIN_RE.test(originHeader.trim());
+}
 
 export function constantTimeTokenEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
@@ -34,10 +49,26 @@ export function encodeWsFrame(payloadBuf, opcode = 0x1) {
   return Buffer.concat([header, payloadBuf]);
 }
 
-function createFrameDecoder(onFrame) {
+export function encodeWsCloseFrame(code = 1000, reason = '') {
+  const reasonBuf = Buffer.from(String(reason || ''), 'utf8');
+  const body = Buffer.alloc(2 + reasonBuf.length);
+  body.writeUInt16BE(code, 0);
+  reasonBuf.copy(body, 2);
+  return encodeWsFrame(body, 0x8);
+}
+
+function createFrameDecoder(onFrame, { maxPayloadBytes = MAX_WS_PAYLOAD_BYTES, onOversize = () => {} } = {}) {
   let buffer = Buffer.alloc(0);
+  let closed = false;
 
   return function push(chunk) {
+    if (closed) return;
+    if (buffer.length + chunk.length > maxPayloadBytes + 16) {
+      closed = true;
+      buffer = Buffer.alloc(0);
+      onOversize();
+      return;
+    }
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {
       const byte0 = buffer[0];
@@ -53,8 +84,22 @@ function createFrameDecoder(onFrame) {
         offset = 4;
       } else if (payloadLen === 127) {
         if (buffer.length < 10) return;
-        payloadLen = Number(buffer.readBigUInt64BE(2));
+        const bigLen = buffer.readBigUInt64BE(2);
+        if (bigLen > BigInt(maxPayloadBytes)) {
+          closed = true;
+          buffer = Buffer.alloc(0);
+          onOversize();
+          return;
+        }
+        payloadLen = Number(bigLen);
         offset = 10;
+      }
+
+      if (payloadLen > maxPayloadBytes) {
+        closed = true;
+        buffer = Buffer.alloc(0);
+        onOversize();
+        return;
       }
 
       const maskLen = masked ? 4 : 0;
@@ -80,6 +125,7 @@ function createFrameDecoder(onFrame) {
 export function createLoopbackWsServer({
   port = 3847,
   token,
+  maxPayloadBytes = MAX_WS_PAYLOAD_BYTES,
   onClientConnect = () => {},
   onClientMessage = () => {},
   onClientClose = () => {},
@@ -97,6 +143,13 @@ export function createLoopbackWsServer({
 
   server.on('upgrade', (req, socket) => {
     try {
+      // Strict Origin check: reject all http(s) web origins with 403 Forbidden
+      if (!isAllowedWsOrigin(req.headers.origin)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       const queryToken = url.searchParams.get('token') || '';
       const headerAuth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
@@ -129,10 +182,10 @@ export function createLoopbackWsServer({
           const text = typeof obj === 'string' ? obj : JSON.stringify(obj);
           socket.write(encodeWsFrame(Buffer.from(text, 'utf8'), 0x1));
         },
-        close() {
+        close(code = 1000, reason = '') {
           if (socket.destroyed) return;
           try {
-            socket.write(encodeWsFrame(Buffer.alloc(0), 0x8));
+            socket.write(encodeWsCloseFrame(code, reason));
           } catch {
             /* ignore */
           }
@@ -143,19 +196,28 @@ export function createLoopbackWsServer({
       clients.add(client);
       onClientConnect(client);
 
-      const decode = createFrameDecoder(({ opcode, payload }) => {
-        if (opcode === 0x8) {
-          client.close();
-          return;
-        }
-        if (opcode === 0x9) {
-          socket.write(encodeWsFrame(payload, 0xa)); // pong
-          return;
-        }
-        if (opcode === 0x1) {
-          onClientMessage(client, payload.toString('utf8'));
-        }
-      });
+      const decode = createFrameDecoder(
+        ({ opcode, payload }) => {
+          if (opcode === 0x8) {
+            client.close();
+            return;
+          }
+          if (opcode === 0x9) {
+            socket.write(encodeWsFrame(payload, 0xa)); // pong
+            return;
+          }
+          if (opcode === 0x1) {
+            onClientMessage(client, payload.toString('utf8'));
+          }
+        },
+        {
+          maxPayloadBytes,
+          onOversize: () => {
+            client.close(1009, 'Payload too large');
+            socket.destroy();
+          },
+        },
+      );
 
       socket.on('data', decode);
       socket.on('close', () => {

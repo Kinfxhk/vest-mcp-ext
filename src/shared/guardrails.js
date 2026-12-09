@@ -12,7 +12,7 @@ const SENSITIVE_KEY_RE = /^(?:authorization|token|jwt|secret|cookie|password|api
  * 3. Per-tool toggle (`permissions.tools[name]`) must be true.
  * 4. For write tools, `safety.killSwitch` must NOT be active.
  */
-export function evaluateToolPermission(toolName, settings) {
+export function evaluateToolPermission(toolName, settings, { source = 'local-mcp' } = {}) {
   const def = TOOL_BY_NAME[toolName];
   if (!def) {
     return { allowed: false, code: 'UNKNOWN_TOOL', reason: `Unknown tool: ${String(toolName)}` };
@@ -25,6 +25,13 @@ export function evaluateToolPermission(toolName, settings) {
       return { allowed: false, code: 'READ_CATEGORY_DISABLED', reason: 'Read-only MCP tools are disabled in settings.' };
     }
   } else if (def.category === 'write') {
+    if (source === 'webmcp') {
+      return {
+        allowed: false,
+        code: 'WEBMCP_WRITE_FORBIDDEN',
+        reason: 'Write/Execution tools cannot be invoked from page-level WebMCP (read-only surface).',
+      };
+    }
     if (safety.killSwitch === true) {
       return { allowed: false, code: 'KILL_SWITCH_ACTIVE', reason: 'Emergency Kill Switch is active — all AI write actions are blocked.' };
     }
@@ -48,8 +55,9 @@ export function validateWriteGuardrails({
   args = {},
   settings,
   resolvedNotionalUsd = null,
+  source = 'local-mcp',
 }) {
-  const perm = evaluateToolPermission(toolName, settings);
+  const perm = evaluateToolPermission(toolName, settings, { source });
   if (!perm.allowed) {
     return { allowed: false, code: perm.code, reason: perm.reason };
   }

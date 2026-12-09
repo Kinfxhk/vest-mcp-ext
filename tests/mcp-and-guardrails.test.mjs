@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMcpExecutor } from '../src/content/mcp-executor.js';
+import { createMcpExecutor, resolveTickerPrice } from '../src/content/mcp-executor.js';
 import {
   createAuditEntry,
   evaluateToolPermission,
   redactArgsForAudit,
   validateWriteGuardrails,
 } from '../src/shared/guardrails.js';
-import { createMcpRouter, JSONRPC_ERRORS } from '../src/shared/mcp-protocol.js';
+import { createMcpRouter, JSONRPC_ERRORS, listEnabledTools } from '../src/shared/mcp-protocol.js';
+import {
+  fetchPublicMarketApi,
+  isPublicMarketOp,
+  resolvePublicMarketUrl,
+} from '../src/shared/public-market-api.js';
 import {
   buildLoopbackWsUrl,
   createDefaultSettings,
@@ -17,8 +22,9 @@ import {
 } from '../src/shared/settings.js';
 import { READ_TOOLS, WRITE_TOOLS } from '../src/shared/tools.js';
 
-test('default settings: read tools ON, write tools OFF, kill switch OFF', () => {
+test('default settings: read tools ON, write tools OFF, webMcpEnabled OFF, kill switch OFF', () => {
   const s = createDefaultSettings();
+  assert.equal(s.mcp.webMcpEnabled, false);
   assert.equal(s.permissions.readEnabled, true);
   assert.equal(s.permissions.writeEnabled, false);
   assert.equal(s.safety.killSwitch, false);
@@ -34,6 +40,53 @@ test('default settings: read tools ON, write tools OFF, kill switch OFF', () => 
     assert.equal(res.allowed, false);
     assert.equal(res.code, 'WRITE_CATEGORY_DISABLED');
   }
+});
+
+test('page-level WebMCP is strictly READ-ONLY even when write tools are enabled for local MCP', async () => {
+  const s = createDefaultSettings();
+  s.mcp.webMcpEnabled = true;
+  s.permissions.writeEnabled = true;
+  for (const wt of WRITE_TOOLS) {
+    s.permissions.tools[wt.name] = true;
+  }
+
+  assert.equal(listEnabledTools(s, { source: 'local-mcp' }).length, READ_TOOLS.length + WRITE_TOOLS.length);
+  assert.equal(listEnabledTools(s, { source: 'webmcp' }).length, READ_TOOLS.length);
+
+  for (const wt of WRITE_TOOLS) {
+    const res = evaluateToolPermission(wt.name, s, { source: 'webmcp' });
+    assert.equal(res.allowed, false);
+    assert.equal(res.code, 'WEBMCP_WRITE_FORBIDDEN');
+  }
+
+  const executor = createMcpExecutor({
+    getSettings: () => s,
+    bridgeCall: async () => {
+      throw new Error('bridgeCall must NEVER be reached for WebMCP write');
+    },
+    confirmWrite: async () => true,
+  });
+
+  const router = createMcpRouter({
+    getSettings: () => s,
+    executeTool: executor.executeTool,
+    readResource: executor.readResource,
+  });
+
+  const webMcpList = await router({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { source: 'webmcp' });
+  assert.equal(webMcpList.result.tools.length, READ_TOOLS.length);
+
+  const webMcpWrite = await router(
+    {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'vest_place_order', arguments: { symbol: 'BTC-PERP', side: 'long', qty: 0.001, notionalUsd: 50 } },
+    },
+    { source: 'webmcp' },
+  );
+  assert.equal(webMcpWrite.result.isError, true);
+  assert.equal(JSON.parse(webMcpWrite.result.content[0].text).code, 'WEBMCP_WRITE_FORBIDDEN');
 });
 
 test('per-tool toggle & kill switch override write permissions', () => {
@@ -216,4 +269,120 @@ test('auth token validation, strict loopback WS URL enforcement, and audit redac
 
   const entry = createAuditEntry({ toolName: 'vest_get_positions', status: 'allowed' });
   assert.equal(entry.toolName, 'vest_get_positions');
+});
+
+test('public /v2 market API URLs, closePrice/markPrice notional resolution, funding honesty, workspace switch & close_position validation', async () => {
+  assert.equal(isPublicMarketOp('get-orderbook'), true);
+  assert.equal(isPublicMarketOp('positions-open'), false);
+  assert.equal(
+    resolvePublicMarketUrl('get-orderbook', { symbol: 'BTC-PERP', limit: 20 }),
+    'https://server-prod.hz.vestmarkets.com/v2/depth?symbol=BTC-PERP&limit=20',
+  );
+  assert.equal(
+    resolvePublicMarketUrl('get-klines', { symbol: 'BTC-PERP', interval: '1h', limit: 50 }),
+    'https://server-prod.hz.vestmarkets.com/v2/klines?symbol=BTC-PERP&interval=1h&limit=50',
+  );
+  assert.equal(
+    resolvePublicMarketUrl('get-ticker-24hr', { symbol: 'BTC-PERP' }),
+    'https://server-prod.hz.vestmarkets.com/v2/ticker/24hr?symbols=BTC-PERP',
+  );
+  assert.equal(
+    resolvePublicMarketUrl('get-funding-rates', { symbol: 'BTC-PERP' }),
+    'https://server-prod.hz.vestmarkets.com/v2/ticker/latest?symbols=BTC-PERP',
+  );
+
+  assert.equal(
+    resolveTickerPrice({ tickers: [{ symbol: 'BTC-PERP', openPrice: '0', closePrice: '48190.490000' }] }, 'BTC-PERP'),
+    48190.49,
+  );
+  assert.equal(
+    resolveTickerPrice({ tickers: [{ symbol: 'BTC-PERP', markPrice: '48638.20' }] }, 'BTC-PERP'),
+    48638.2,
+  );
+  assert.equal(
+    Number.isNaN(resolveTickerPrice({ tickers: [{ symbol: 'NVDA-USD-PERP', closePrice: '0' }] }, 'NVDA-USD-PERP')),
+    true,
+  );
+
+  const mockFetch = async (url) => {
+    if (url.includes('/v2/depth')) {
+      return { ok: true, status: 200, json: async () => ({ bids: [['48624.23', '0.01']], asks: [['48626.01', '0.01']], ts_ms: 1 }) };
+    }
+    if (url.includes('/v2/klines')) {
+      return { ok: true, status: 200, json: async () => ({ data: [[1, 10, 11, 9, 10.5], [2, 10.5, 12, 10, 11], [3, 11, 13, 10, 12]] }) };
+    }
+    if (url.includes('/v2/ticker/latest')) {
+      if (url.includes('NOFUND-PERP')) {
+        return { ok: true, status: 200, json: async () => ({ tickers: [{ symbol: 'NOFUND-PERP', markPrice: '100' }] }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tickers: [
+            {
+              symbol: 'BTC-PERP',
+              markPrice: '50000.00',
+              indexPrice: '50010.00',
+              oneHrFundingRate: '-0.00000162',
+              cumFunding: '39379.38',
+              status: 'TRADING',
+            },
+          ],
+        }),
+      };
+    }
+    if (url.includes('/v2/ticker/24hr')) {
+      return { ok: true, status: 200, json: async () => ({ tickers: [{ symbol: 'BTC-PERP', closePrice: '49900.00' }] }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ detail: 'Not Found' }) };
+  };
+
+  const s = createDefaultSettings();
+  s.permissions.writeEnabled = true;
+  for (const wt of WRITE_TOOLS) s.permissions.tools[wt.name] = true;
+
+  const executor = createMcpExecutor({
+    getSettings: () => s,
+    bridgeCall: async (op, payload) => {
+      if (isPublicMarketOp(op)) return fetchPublicMarketApi(op, payload, mockFetch);
+      if (op === 'navigate-symbol') return { ok: true, data: { navigatedTo: `/trade/${payload.symbol}` } };
+      if (op === 'positions-close') return { ok: true, data: { closed: true, positionId: payload.body.positionId } };
+      return { ok: true, data: {} };
+    },
+    confirmWrite: async () => true,
+  });
+
+  const ob = await executor.executeTool('vest_get_orderbook', { symbol: 'BTC-PERP', limit: 5 });
+  assert.equal(ob.ok, true);
+  assert.equal(ob.data.orderbook.bids[0][0], '48624.23');
+
+  const kl = await executor.executeTool('vest_get_klines', { symbol: 'BTC-PERP', interval: '1h', limit: 2 });
+  assert.equal(kl.ok, true);
+  assert.equal(kl.data.count, 2);
+  assert.equal(kl.data.klines.length, 2);
+
+  const fr = await executor.executeTool('vest_get_funding_rates', { symbol: 'BTC-PERP' });
+  assert.equal(fr.ok, true);
+  assert.equal(fr.data.rates[0].oneHrFundingRate, '-0.00000162');
+
+  const frMissing = await executor.executeTool('vest_get_funding_rates', { symbol: 'NOFUND-PERP' });
+  assert.equal(frMissing.ok, false);
+  assert.equal(frMissing.code, 'FUNDING_RATE_UNAVAILABLE');
+
+  const swAcct = await executor.executeTool('vest_switch_workspace', { accountId: 'acct-1' });
+  assert.equal(swAcct.ok, false);
+  assert.equal(swAcct.code, 'ACCOUNT_SWITCH_UNSUPPORTED');
+
+  const swSym = await executor.executeTool('vest_switch_workspace', { symbol: 'ETH-PERP' });
+  assert.equal(swSym.ok, true);
+  assert.equal(swSym.data.navigated.navigatedTo, '/trade/ETH-PERP');
+
+  const closeNoId = await executor.executeTool('vest_close_position', { symbol: 'BTC-PERP' });
+  assert.equal(closeNoId.ok, false);
+  assert.equal(closeNoId.code, 'INVALID_PARAMS');
+
+  const closeWithId = await executor.executeTool('vest_close_position', { positionId: 'pos-99', symbol: 'BTC-PERP' });
+  assert.equal(closeWithId.ok, true);
+  assert.equal(closeWithId.data.positionId, 'pos-99');
 });

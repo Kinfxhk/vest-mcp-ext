@@ -140,7 +140,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
     category: 'write',
     defaultEnabled: false,
     title: 'Place Order',
-    description: 'Open a market or limit order on Vest. Enforces max USD notional, max leverage, kill switch, and optional confirmation modal.',
+    description: 'Open a market or limit order on Vest. Enforces max USD notional, max leverage, kill switch, and optional extension confirmation window.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -185,12 +185,13 @@ export const TOOL_DEFINITIONS = Object.freeze([
       type: 'object',
       properties: {
         accountId: { type: 'string', description: 'Target Vest account ID.' },
-        positionId: { type: 'string', description: 'Position ID (or provide symbol to resolve).' },
-        symbol: { type: 'string', description: 'Market symbol.' },
+        positionId: { type: 'string', description: 'Open position ID (required).' },
+        symbol: { type: 'string', description: 'Optional market symbol.' },
         qty: { type: 'number', exclusiveMinimum: 0, description: 'Optional partial reduce quantity. Omit to close 100%.' },
         orderType: { type: 'string', enum: ['market', 'limit'], default: 'market' },
         price: { type: 'number', exclusiveMinimum: 0, description: 'Optional limit price.' },
       },
+      required: ['positionId'],
       additionalProperties: false,
     },
   },
@@ -219,13 +220,13 @@ export const TOOL_DEFINITIONS = Object.freeze([
     name: 'vest_switch_workspace',
     category: 'write',
     defaultEnabled: false,
-    title: 'Switch Symbol / Account Context',
-    description: 'Navigate the active Vest tab to a target symbol route or switch default target account.',
+    title: 'Switch Symbol Workspace',
+    description: 'Navigate the active Vest tab to a target symbol route (e.g. BTC-PERP). Programmatic UI account switching is not supported.',
     inputSchema: {
       type: 'object',
       properties: {
         symbol: { type: 'string', description: 'Target symbol to open (e.g. BTC-PERP, ETH-PERP).' },
-        accountId: { type: 'string', description: 'Target account ID.' },
+        accountId: { type: 'string', description: 'Unsupported for UI switching; pass accountId to individual tools instead.' },
       },
       additionalProperties: false,
     },

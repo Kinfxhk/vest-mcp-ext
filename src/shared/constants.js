@@ -5,6 +5,7 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 
 export const VEST_APP_ORIGIN = 'https://next.vestmarkets.com';
 export const VEST_GATEWAY_ORIGIN = 'https://api-gateway.hz.vestmarkets.com';
+export const VEST_MARKET_API_ORIGIN = 'https://server-prod.hz.vestmarkets.com';
 
 // Disclosed affiliate partner code (ALWAYS KINFX)
 export const PARTNER_CODE = 'KINFX';
@@ -32,6 +33,10 @@ export const MSG = Object.freeze({
   TAB_STATUS_UPDATE: 'vmb:tab-status-update',
   SETTINGS_UPDATED: 'vmb:settings-updated',
   MCP_JSONRPC: 'vmb:mcp-jsonrpc',
+  PUBLIC_API_FETCH: 'vmb:public-api-fetch',
+  REQUEST_WRITE_CONFIRM: 'vmb:request-write-confirm',
+  GET_CONFIRM_REQUEST: 'vmb:get-confirm-request',
+  RESOLVE_WRITE_CONFIRM: 'vmb:resolve-write-confirm',
 });
 
 export const ALARM_NAMES = Object.freeze({

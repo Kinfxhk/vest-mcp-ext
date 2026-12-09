@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createKeepAwake } from '../src/content/keep-awake.js';
 import {
+  isPromoEligibleUrl,
   isPromoInputHint,
   shouldAutoFillPromo,
   shouldShowPromoPill,
@@ -62,30 +63,36 @@ test('keep-awake acquires Wake Lock, Web Lock, sends heartbeat, and tears down c
   assert.equal(cleared, true);
 });
 
-test('promo helper strictly uses KINFX and NEVER overwrites non-empty user input', () => {
+test('promo helper scopes to checkout/referral URLs, uses tightened hints, and NEVER overwrites non-empty input', () => {
   assert.equal(PARTNER_CODE, 'KINFX');
   assert.equal(PARTNER_LINK, 'https://next.vestmarkets.com/r/kinfx');
 
+  // URL scoping (never runs on /trade/*)
+  assert.equal(isPromoEligibleUrl('https://next.vestmarkets.com/trade/BTC-PERP'), false);
+  assert.equal(isPromoEligibleUrl('https://next.vestmarkets.com/checkout'), true);
+  assert.equal(isPromoEligibleUrl('https://next.vestmarkets.com/r/kinfx'), true);
+  assert.equal(isPromoEligibleUrl('https://next.vestmarkets.com/signup?ref=test'), true);
+
+  // Tightened coupon hints (no broad standalone discount/invite/優惠)
   assert.equal(isPromoInputHint(['Promo Code']), true);
   assert.equal(isPromoInputHint(['優惠碼']), true);
+  assert.equal(isPromoInputHint(['Discount Code']), true);
+  assert.equal(isPromoInputHint(['Invite friends']), false);
+  assert.equal(isPromoInputHint(['Discount %']), false);
   assert.equal(isPromoInputHint(['Limit Price']), false);
 
   const s = createDefaultSettings();
-  // Default: pill enabled, autoFillEmpty OFF
   assert.equal(shouldShowPromoPill({ settings: s, currentValue: '' }), true);
   assert.equal(shouldShowPromoPill({ settings: s, currentValue: 'KINFX' }), false);
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '' }), false);
 
-  // Explicit opt-in autoFillEmpty ON: fills ONLY when strictly empty
   s.promoHelper.autoFillEmpty = true;
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '' }), true);
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '   ' }), true);
-  // NEVER overwrites a non-empty code!
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: 'MYCODE' }), false);
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '', userEdited: true }), false);
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '', isFocused: true }), false);
 
-  // Disabled globally
   s.promoHelper.enabled = false;
   assert.equal(shouldShowPromoPill({ settings: s, currentValue: '' }), false);
   assert.equal(shouldAutoFillPromo({ settings: s, currentValue: '' }), false);

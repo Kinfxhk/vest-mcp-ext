@@ -1,71 +1,45 @@
-// Vest MCP Bridge — MAIN-world Vest v3 Session & WebMCP Bridge
+// Vest MCP Bridge — MAIN-world Vest v3 Session & Optional Read-Only WebMCP Bridge
 // SECURITY INVARIANTS:
-// - Captures Authorization: Bearer tokens ONLY for https://api-gateway.hz.vestmarkets.com.
+// - Declared in manifest.json with world: "MAIN", run_at: "document_start" (runs before any page script).
+// - Establishes a private MessageChannel MessagePort ONCE at document_start via a capture-phase
+//   one-shot listener that calls stopImmediatePropagation() and immediately unregisters itself.
+// - ZERO window CustomEvents and ZERO nonces are ever emitted on window.
+// - Captures Authorization: Bearer *** ONLY for https://api-gateway.hz.vestmarkets.com.
 // - Stores primary and per-account tokens STRICTLY in private closure RAM (never on window,
-//   never persisted, never logged, never emitted in CustomEvent payloads).
-// - Authenticates every inbound API command from the isolated content script via a one-time
-//   128-bit random nonce stripped from the DOM immediately on load.
-// - Only calls strictly allowlisted Vest v3 endpoints.
+//   never persisted, never logged, never emitted in any message).
+// - Only calls strictly allowlisted authenticated Vest v3 endpoints (public /v2 market data is
+//   fetched directly by the MV3 service worker).
 (() => {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const root = document.documentElement;
   if (!root || root.dataset.vmbBridgeReady === '1') return;
-
-  const currentScript = document.currentScript;
-  let activeNonce =
-    currentScript?.dataset && typeof currentScript.dataset.vmbNonce === 'string'
-      ? currentScript.dataset.vmbNonce.trim()
-      : '';
-  if (currentScript) {
-    try {
-      delete currentScript.dataset.vmbNonce;
-      currentScript.removeAttribute('data-vmb-nonce');
-    } catch {
-      /* ignore */
-    }
-  }
-  if (!activeNonce) return;
   root.dataset.vmbBridgeReady = '1';
 
   const GATEWAY_ORIGIN = 'https://api-gateway.hz.vestmarkets.com';
   const ACCOUNT_TOKEN_TTL_MS = 4 * 60 * 1000;
   const FETCH_TIMEOUT_MS = 18_000;
-  const SENSITIVE_KEY_RE = /^(?:authorization|token|access_?token|account_?token|refresh_?token|jwt|cookie|set-cookie|secret|api_?key)$/i;
+  const SENSITIVE_KEY_RE =
+    /^(?:authorization|token|access_?token|account_?token|refresh_?token|jwt|cookie|set-cookie|secret|api_?key)$/i;
 
   let tornDown = false;
+  let bridgePort = null;
   let primaryBearer = null;
   const accountTokenCache = new Map(); // accountId -> { token, expiresAt }
   const accountTokenInflight = new Map(); // accountId -> Promise<string>
+  const pendingOutbox = [];
 
-  function dispatchOut(eventName, payload) {
+  function postToIsolated(type, payload = {}) {
     if (tornDown) return;
+    const msg = { type, ...payload };
+    if (!bridgePort) {
+      if (pendingOutbox.length < 20) pendingOutbox.push(msg);
+      return;
+    }
     try {
-      const clean = payload && typeof payload === 'object' ? { ...payload } : {};
-      delete clean.nonce;
-      window.dispatchEvent(new CustomEvent(eventName, { detail: JSON.stringify(clean) }));
+      bridgePort.postMessage(msg);
     } catch {
       /* ignore */
     }
-  }
-
-  function parseIn(event) {
-    if (tornDown || typeof event?.detail !== 'string') return null;
-    try {
-      const parsed = JSON.parse(event.detail);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function verifyNonce(parsed) {
-    if (tornDown || !activeNonce || typeof parsed?.nonce !== 'string') return false;
-    if (parsed.nonce.length !== activeNonce.length) return false;
-    let diff = 0;
-    for (let i = 0; i < activeNonce.length; i += 1) {
-      diff |= activeNonce.charCodeAt(i) ^ parsed.nonce.charCodeAt(i);
-    }
-    return diff === 0;
   }
 
   function parseGatewayUrl(raw) {
@@ -156,7 +130,7 @@
     const wasEmpty = !primaryBearer;
     primaryBearer = bearer;
     if (wasEmpty) {
-      dispatchOut('vmb:session-state', { hasSession: true });
+      postToIsolated('session-state', { hasSession: true });
     }
   }
 
@@ -259,12 +233,7 @@
   }
 
   function resolveEndpoint(op, payload = {}) {
-    const sym = typeof payload.symbol === 'string' ? payload.symbol.trim().toUpperCase() : '';
-    const safeSym = /^[A-Z0-9._-]{1,32}$/.test(sym) ? sym : '';
     const limit = Math.max(1, Math.min(500, Math.floor(Number(payload.limit) || 50)));
-    const interval = typeof payload.interval === 'string' && /^[0-9]+[mhdwM]$/.test(payload.interval.trim())
-      ? payload.interval.trim()
-      : '15m';
 
     switch (op) {
       case 'get-active-accounts':
@@ -277,16 +246,6 @@
         return { method: 'GET', path: '/v3/positions/opened-orders', useAccountToken: !!payload.accountId };
       case 'get-trade-history':
         return { method: 'GET', path: `/v3/positions/closed?limit=${limit}`, useAccountToken: !!payload.accountId };
-      case 'get-ticker-24hr':
-        return { method: 'GET', path: '/v3/ticker/24hr', useAccountToken: false, publicOk: true };
-      case 'get-orderbook':
-        if (!safeSym) return null;
-        return { method: 'GET', path: `/v3/depth?symbol=${encodeURIComponent(safeSym)}&limit=${Math.min(100, limit)}`, useAccountToken: false, publicOk: true };
-      case 'get-klines':
-        if (!safeSym) return null;
-        return { method: 'GET', path: `/v3/klines?symbol=${encodeURIComponent(safeSym)}&interval=${encodeURIComponent(interval)}&limit=${limit}`, useAccountToken: false, publicOk: true };
-      case 'get-funding-rates':
-        return { method: 'GET', path: '/v3/ticker/24hr', useAccountToken: false, publicOk: true };
       case 'positions-open':
         return { method: 'POST', path: '/v3/positions/open', useAccountToken: !!payload.accountId };
       case 'positions-reduce':
@@ -308,7 +267,7 @@
 
   async function handleApiRequest(reqId, op, payload) {
     if (op === 'session-status') {
-      dispatchOut('vmb:api-response', {
+      postToIsolated('api-response', {
         reqId,
         ok: true,
         status: 200,
@@ -321,41 +280,41 @@
     if (op === 'navigate-symbol') {
       const sym = typeof payload?.symbol === 'string' ? payload.symbol.trim().toUpperCase() : '';
       if (!sym || !/^[A-Z0-9._-]{1,32}$/.test(sym)) {
-        dispatchOut('vmb:api-response', { reqId, ok: false, status: 400, data: null, error: 'INVALID_SYMBOL' });
+        postToIsolated('api-response', { reqId, ok: false, status: 400, data: null, error: 'INVALID_SYMBOL' });
         return;
       }
       const nextPath = `/trade/${encodeURIComponent(sym)}`;
       try {
         window.history.pushState({}, '', nextPath);
         window.dispatchEvent(new PopStateEvent('popstate'));
-        dispatchOut('vmb:api-response', { reqId, ok: true, status: 200, data: { navigatedTo: nextPath }, error: null });
+        postToIsolated('api-response', { reqId, ok: true, status: 200, data: { navigatedTo: nextPath }, error: null });
       } catch (err) {
-        dispatchOut('vmb:api-response', { reqId, ok: false, status: 500, data: null, error: String(err?.message || err) });
+        postToIsolated('api-response', { reqId, ok: false, status: 500, data: null, error: String(err?.message || err) });
       }
       return;
     }
 
     const spec = resolveEndpoint(op, payload);
     if (!spec) {
-      dispatchOut('vmb:api-response', { reqId, ok: false, status: 400, data: null, error: 'UNSUPPORTED_OP' });
+      postToIsolated('api-response', { reqId, ok: false, status: 400, data: null, error: 'UNSUPPORTED_OP' });
       return;
     }
     if (!origFetch) {
-      dispatchOut('vmb:api-response', { reqId, ok: false, status: 500, data: null, error: 'FETCH_UNAVAILABLE' });
+      postToIsolated('api-response', { reqId, ok: false, status: 500, data: null, error: 'FETCH_UNAVAILABLE' });
       return;
     }
-    if (!primaryBearer && !spec.publicOk) {
-      dispatchOut('vmb:api-response', { reqId, ok: false, status: 401, data: null, error: 'NO_VEST_SESSION' });
+    if (!primaryBearer) {
+      postToIsolated('api-response', { reqId, ok: false, status: 401, data: null, error: 'NO_VEST_SESSION' });
       return;
     }
 
     try {
-      const headers = {};
-      if (primaryBearer) {
-        headers.Authorization = spec.useAccountToken && payload?.accountId
-          ? await getAccountToken(payload.accountId)
-          : primaryBearer;
-      }
+      const headers = {
+        Authorization:
+          spec.useAccountToken && payload?.accountId
+            ? await getAccountToken(payload.accountId)
+            : primaryBearer,
+      };
       const init = { method: spec.method, headers };
       if (spec.method !== 'GET' && payload?.body !== undefined) {
         headers['Content-Type'] = 'application/json';
@@ -363,7 +322,7 @@
       }
       const res = await fetchWithTimeout(`${GATEWAY_ORIGIN}${spec.path}`, init);
       const data = await res.json().catch(() => null);
-      dispatchOut('vmb:api-response', {
+      postToIsolated('api-response', {
         reqId,
         ok: res.ok,
         status: res.status,
@@ -371,7 +330,7 @@
         error: res.ok ? null : data?.message || data?.error || `HTTP_${res.status}`,
       });
     } catch (err) {
-      dispatchOut('vmb:api-response', {
+      postToIsolated('api-response', {
         reqId,
         ok: false,
         status: 0,
@@ -381,12 +340,12 @@
     }
   }
 
-  // ---- Gated WebMCP surface (routes strictly through isolated content script) ----
+  // ---- Optional Read-Only WebMCP surface (strictly opt-in; routes over private MessagePort) ----
   let webMcpSeq = 0;
   const webMcpPending = new Map();
 
   function sendWebMcpRequest(method, params = {}) {
-    if (tornDown) return Promise.reject(new Error('BRIDGE_TORN_DOWN'));
+    if (tornDown || !bridgePort) return Promise.reject(new Error('BRIDGE_UNAVAILABLE'));
     const reqId = `webmcp-${Date.now()}-${++webMcpSeq}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -394,13 +353,14 @@
         reject(new Error('WEBMCP_TIMEOUT'));
       }, 25_000);
       webMcpPending.set(reqId, { resolve, reject, timer });
-      dispatchOut('vmb:webmcp-request', { reqId, method, params });
+      postToIsolated('webmcp-request', { reqId, method, params });
     });
   }
 
-  function installWebMcpSurface(enabledTools = []) {
+  function installWebMcpSurface(enabledReadTools = []) {
     const api = Object.freeze({
       version: '1.0.0',
+      readOnly: true,
       listTools: () => sendWebMcpRequest('tools/list'),
       callTool: (name, args = {}) => sendWebMcpRequest('tools/call', { name, arguments: args }),
       listResources: () => sendWebMcpRequest('resources/list'),
@@ -415,11 +375,10 @@
     } catch {
       /* ignore */
     }
-    // Optional Chrome WebMCP navigator.modelContext registration if available
     try {
       const mc = navigator?.modelContext;
-      if (mc && typeof mc.registerTool === 'function' && Array.isArray(enabledTools)) {
-        for (const tool of enabledTools) {
+      if (mc && typeof mc.registerTool === 'function' && Array.isArray(enabledReadTools)) {
+        for (const tool of enabledReadTools) {
           mc.registerTool({
             name: tool.name,
             description: tool.description,
@@ -441,38 +400,8 @@
     }
   }
 
-  const onApiRequest = (ev) => {
-    const parsed = parseIn(ev);
-    if (!verifyNonce(parsed)) return;
-    void handleApiRequest(parsed.reqId, parsed.op, parsed.payload || {});
-  };
-
-  const onWebMcpResponse = (ev) => {
-    const parsed = parseIn(ev);
-    if (!verifyNonce(parsed) || !parsed.reqId) return;
-    const entry = webMcpPending.get(parsed.reqId);
-    if (!entry) return;
-    clearTimeout(entry.timer);
-    webMcpPending.delete(parsed.reqId);
-    if (parsed.error) entry.reject(new Error(parsed.error));
-    else entry.resolve(parsed.result);
-  };
-
-  const onWebMcpSync = (ev) => {
-    const parsed = parseIn(ev);
-    if (!verifyNonce(parsed)) return;
-    if (parsed.enabled === true) {
-      installWebMcpSurface(parsed.tools || []);
-    } else {
-      removeWebMcpSurface();
-    }
-  };
-
-  const onTeardown = (ev) => {
-    const parsed = parseIn(ev);
-    if (!verifyNonce(parsed)) return;
+  function teardown() {
     tornDown = true;
-    activeNonce = '';
     primaryBearer = null;
     accountTokenCache.clear();
     accountTokenInflight.clear();
@@ -480,15 +409,76 @@
     if (rawOrigFetch) window.fetch = rawOrigFetch;
     if (XHR?.prototype && origXhrOpen) XHR.prototype.open = origXhrOpen;
     if (XHR?.prototype && origXhrSetHeader) XHR.prototype.setRequestHeader = origXhrSetHeader;
-    window.removeEventListener('vmb:api-request', onApiRequest);
-    window.removeEventListener('vmb:webmcp-response', onWebMcpResponse);
-    window.removeEventListener('vmb:webmcp-sync', onWebMcpSync);
-    window.removeEventListener('vmb:bridge-teardown', onTeardown);
+    if (bridgePort) {
+      try {
+        bridgePort.onmessage = null;
+        bridgePort.close();
+      } catch {
+        /* ignore */
+      }
+      bridgePort = null;
+    }
     delete root.dataset.vmbBridgeReady;
+  }
+
+  function handlePortMessage(ev) {
+    if (tornDown) return;
+    const msg = ev?.data;
+    if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+
+    if (msg.type === 'api-request') {
+      void handleApiRequest(msg.reqId, msg.op, msg.payload || {});
+      return;
+    }
+
+    if (msg.type === 'webmcp-response' && msg.reqId) {
+      const entry = webMcpPending.get(msg.reqId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      webMcpPending.delete(msg.reqId);
+      if (msg.error) entry.reject(new Error(msg.error));
+      else entry.resolve(msg.result);
+      return;
+    }
+
+    if (msg.type === 'webmcp-sync') {
+      if (msg.enabled === true) {
+        installWebMcpSurface(msg.tools || []);
+      } else {
+        removeWebMcpSurface();
+      }
+      return;
+    }
+
+    if (msg.type === 'bridge-teardown') {
+      teardown();
+    }
+  }
+
+  // One-shot capture-phase MessagePort handshake (runs before any page script exists)
+  const onPortInit = (ev) => {
+    if (
+      ev.source !== window ||
+      ev.origin !== window.location.origin ||
+      ev.data !== 'vmb:port-init' ||
+      !ev.ports ||
+      ev.ports.length !== 1
+    ) {
+      return;
+    }
+    ev.stopImmediatePropagation();
+    window.removeEventListener('message', onPortInit, true);
+    bridgePort = ev.ports[0];
+    bridgePort.onmessage = handlePortMessage;
+    while (pendingOutbox.length > 0) {
+      const queued = pendingOutbox.shift();
+      try {
+        bridgePort.postMessage(queued);
+      } catch {
+        /* ignore */
+      }
+    }
   };
 
-  window.addEventListener('vmb:api-request', onApiRequest);
-  window.addEventListener('vmb:webmcp-response', onWebMcpResponse);
-  window.addEventListener('vmb:webmcp-sync', onWebMcpSync);
-  window.addEventListener('vmb:bridge-teardown', onTeardown);
+  window.addEventListener('message', onPortInit, true);
 })();

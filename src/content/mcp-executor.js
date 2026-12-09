@@ -28,7 +28,7 @@ function unwrapArray(resp, keys = ['items', 'results', 'data']) {
   return [];
 }
 
-function resolveTickerPrice(tickerData, symbol) {
+export function resolveTickerPrice(tickerData, symbol) {
   const target = normalizeSymbol(symbol);
   if (!target || !tickerData) return NaN;
   const list = unwrapArray(tickerData, ['tickers', 'items', 'results']);
@@ -36,8 +36,11 @@ function resolveTickerPrice(tickerData, symbol) {
     if (!item || typeof item !== 'object') continue;
     const sym = normalizeSymbol(item.symbol || '');
     if (sym === target || sym === `${target}-PERP` || `${sym}-PERP` === target) {
-      const px = Number(item.markPrice ?? item.lastPrice ?? item.price ?? item.indexPrice);
-      if (Number.isFinite(px) && px > 0) return px;
+      const candidates = [item.markPrice, item.closePrice, item.lastPrice, item.indexPrice, item.price];
+      for (const raw of candidates) {
+        const px = Number(raw);
+        if (Number.isFinite(px) && px > 0) return px;
+      }
     }
   }
   return NaN;
@@ -77,7 +80,7 @@ export function createMcpExecutor({
       return res;
     };
 
-    const perm = evaluateToolPermission(toolName, settings);
+    const perm = evaluateToolPermission(toolName, settings, { source });
     if (!perm.allowed) {
       return finish({ ok: false, code: perm.code, error: perm.reason }, 'blocked');
     }
@@ -150,12 +153,12 @@ export function createMcpExecutor({
       }
 
       if (toolName === 'vest_get_tickers') {
-        const res = await bridgeCall('get-ticker-24hr', {});
+        const symFilter = normalizeSymbol(args.symbol);
+        const res = await bridgeCall('get-ticker-24hr', symFilter ? { symbol: symFilter } : {});
         if (!res?.ok) {
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Failed to fetch tickers' }, 'error');
         }
         let tickers = unwrapArray(res.data, ['tickers', 'items', 'results']);
-        const symFilter = normalizeSymbol(args.symbol);
         if (symFilter) {
           tickers = tickers.filter((tk) => normalizeSymbol(tk?.symbol) === symFilter);
         }
@@ -182,24 +185,64 @@ export function createMcpExecutor({
         if (!res?.ok) {
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Failed to fetch klines' }, 'error');
         }
-        return finish({ ok: true, data: { symbol, interval, klines: res.data } }, 'allowed');
+        const rawCandles = Array.isArray(res.data)
+          ? res.data
+          : Array.isArray(res.data?.data)
+            ? res.data.data
+            : null;
+        const klines = rawCandles ? rawCandles.slice(0, limit) : res.data;
+        return finish({ ok: true, data: { symbol, interval, count: Array.isArray(klines) ? klines.length : 0, klines } }, 'allowed');
       }
 
       if (toolName === 'vest_get_funding_rates') {
-        const res = await bridgeCall('get-funding-rates', {});
+        const symFilter = normalizeSymbol(args.symbol);
+        const res = await bridgeCall('get-funding-rates', symFilter ? { symbol: symFilter } : {});
         if (!res?.ok) {
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Failed to fetch funding rates' }, 'error');
         }
         const tickers = unwrapArray(res.data, ['tickers', 'items', 'results']);
-        const symFilter = normalizeSymbol(args.symbol);
-        const rates = tickers
-          .filter((tk) => !symFilter || normalizeSymbol(tk?.symbol) === symFilter)
-          .map((tk) => ({
+        const matched = tickers.filter((tk) => !symFilter || normalizeSymbol(tk?.symbol) === symFilter);
+        const rates = [];
+        const unavailable = [];
+        for (const tk of matched) {
+          const rawRate = tk.oneHrFundingRate ?? tk.fundingRate ?? tk.lastFundingRate ?? tk.predictedFundingRate;
+          if (rawRate === null || rawRate === undefined || rawRate === '' || !Number.isFinite(Number(rawRate))) {
+            unavailable.push(tk.symbol || 'UNKNOWN');
+            continue;
+          }
+          rates.push({
             symbol: tk.symbol,
-            fundingRate: tk.fundingRate ?? tk.lastFundingRate ?? tk.predictedFundingRate ?? null,
-            markPrice: tk.markPrice ?? tk.lastPrice ?? null,
-          }));
-        return finish({ ok: true, data: { count: rates.length, rates } }, 'allowed');
+            oneHrFundingRate: String(rawRate),
+            fundingRate: String(rawRate),
+            cumFunding: tk.cumFunding ?? null,
+            markPrice: tk.markPrice ?? tk.closePrice ?? tk.lastPrice ?? null,
+            indexPrice: tk.indexPrice ?? null,
+            status: tk.status ?? null,
+          });
+        }
+        if (rates.length === 0) {
+          return finish(
+            {
+              ok: false,
+              code: 'FUNDING_RATE_UNAVAILABLE',
+              error: symFilter
+                ? `Funding rate unavailable for symbol "${symFilter}".`
+                : 'No funding rate data returned by Vest market API.',
+            },
+            'error',
+          );
+        }
+        return finish(
+          {
+            ok: true,
+            data: {
+              count: rates.length,
+              rates,
+              ...(unavailable.length > 0 ? { unavailableSymbols: unavailable } : {}),
+            },
+          },
+          'allowed',
+        );
       }
 
       // ---- WRITE / EXECUTION TOOLS ----
@@ -216,7 +259,11 @@ export function createMcpExecutor({
         if (!(Number.isFinite(resolvedNotionalUsd) && resolvedNotionalUsd > 0)) {
           let refPrice = Number(args.price);
           if (!(Number.isFinite(refPrice) && refPrice > 0)) {
-            const tRes = await bridgeCall('get-ticker-24hr', {}).catch(() => null);
+            const latestRes = await bridgeCall('get-ticker-latest', { symbol }).catch(() => null);
+            if (latestRes?.ok) refPrice = resolveTickerPrice(latestRes.data, symbol);
+          }
+          if (!(Number.isFinite(refPrice) && refPrice > 0)) {
+            const tRes = await bridgeCall('get-ticker-24hr', { symbol }).catch(() => null);
             if (tRes?.ok) refPrice = resolveTickerPrice(tRes.data, symbol);
           }
           if (Number.isFinite(refPrice) && refPrice > 0) {
@@ -230,6 +277,7 @@ export function createMcpExecutor({
         args,
         settings,
         resolvedNotionalUsd,
+        source,
       });
       if (!guard.allowed) {
         return finish({ ok: false, code: guard.code, error: guard.reason }, 'blocked');
@@ -243,7 +291,7 @@ export function createMcpExecutor({
         });
         if (!approved) {
           return finish(
-            { ok: false, code: 'USER_REJECTED', error: 'Action rejected by user in confirmation dialog.' },
+            { ok: false, code: 'USER_REJECTED', error: 'Action rejected by user in confirmation window.' },
             'rejected',
           );
         }
@@ -286,8 +334,8 @@ export function createMcpExecutor({
       if (toolName === 'vest_close_position') {
         const symbol = normalizeSymbol(args.symbol);
         const positionId = String(args.positionId || '').trim();
-        if (!positionId && !symbol) {
-          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'positionId or symbol is required' }, 'error');
+        if (!positionId) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'positionId is required' }, 'error');
         }
         const orderType = String(args.orderType || 'market').toLowerCase() === 'limit' ? 'limit' : 'market';
         const isPartial = Number(args.qty) > 0;
@@ -295,7 +343,7 @@ export function createMcpExecutor({
         const body = isPartial
           ? {
               positionId,
-              symbol,
+              ...(symbol ? { symbol } : {}),
               orderType,
               quantity: String(args.qty),
               reduceOnly: true,
@@ -303,7 +351,7 @@ export function createMcpExecutor({
             }
           : {
               positionId,
-              symbol,
+              ...(symbol ? { symbol } : {}),
               orderType,
               ...(Number(args.price) > 0 ? { limitPrice: String(args.price) } : {}),
             };
@@ -360,22 +408,26 @@ export function createMcpExecutor({
 
       if (toolName === 'vest_switch_workspace') {
         const symbol = normalizeSymbol(args.symbol);
-        if (!symbol && !args.accountId) {
-          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'symbol or accountId is required' }, 'error');
+        const requestedAccountId = typeof args.accountId === 'string' ? args.accountId.trim() : '';
+        if (requestedAccountId) {
+          return finish(
+            {
+              ok: false,
+              code: 'ACCOUNT_SWITCH_UNSUPPORTED',
+              error:
+                'Programmatic UI account switching is not supported on Vest Markets. Pass accountId directly to individual read/write tools instead.',
+            },
+            'error',
+          );
         }
-        const out = {};
-        if (symbol) {
-          const navRes = await bridgeCall('navigate-symbol', { symbol });
-          if (!navRes?.ok) {
-            return finish({ ok: false, code: 'NAVIGATE_FAILED', error: navRes?.error || 'Navigation failed' }, 'error');
-          }
-          out.symbol = symbol;
-          out.navigated = navRes.data;
+        if (!symbol) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'symbol is required' }, 'error');
         }
-        if (args.accountId) {
-          out.accountId = String(args.accountId);
+        const navRes = await bridgeCall('navigate-symbol', { symbol });
+        if (!navRes?.ok) {
+          return finish({ ok: false, code: 'NAVIGATE_FAILED', error: navRes?.error || 'Navigation failed' }, 'error');
         }
-        return finish({ ok: true, data: out }, auditOkStatus);
+        return finish({ ok: true, data: { symbol, navigated: navRes.data } }, auditOkStatus);
       }
 
       return finish({ ok: false, code: 'UNKNOWN_TOOL', error: `Unsupported tool: ${toolName}` }, 'error');
