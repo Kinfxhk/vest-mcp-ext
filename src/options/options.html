@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Vest MCP Bridge — Settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3L4 7.5v9L12 21l8-4.5v-9L12 3z"/>
+          <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+        </svg>
+        <div>
+          <strong id="txt-brand-title">Vest MCP Bridge</strong>
+          <small id="txt-brand-sub">Unofficial AI Bridge</small>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Settings sections">
+        <button type="button" class="nav-item is-active" data-tab="overview" id="nav-overview">MCP Setup</button>
+        <button type="button" class="nav-item" data-tab="permissions" id="nav-permissions">Permissions</button>
+        <button type="button" class="nav-item" data-tab="safety" id="nav-safety">Safety Guardrails</button>
+        <button type="button" class="nav-item" data-tab="keepawake" id="nav-keepawake">Keep-Awake &amp; Helper</button>
+        <button type="button" class="nav-item" data-tab="audit" id="nav-audit">Audit Log</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="btn-locale" class="btn-secondary full-width">繁中 / EN</button>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="workspace-bar">
+        <div class="status-inline">
+          <span class="dot" id="dot-ws"></span>
+          <span id="txt-ws-status">Disconnected</span>
+          <span class="sep">|</span>
+          <span id="txt-tab-status">No Vest tab open</span>
+        </div>
+        <div class="bar-actions">
+          <span id="saved-indicator" class="saved-indicator" aria-live="polite"></span>
+          <button type="button" id="btn-kill-switch" class="btn-kill">Emergency Kill Switch</button>
+        </div>
+      </header>
+
+      <!-- TAB 1: MCP SETUP -->
+      <section class="panel" data-panel="overview">
+        <div class="panel-head">
+          <h1 id="txt-mcp-title">Local MCP Server &amp; WebMCP Setup</h1>
+          <p id="txt-mcp-desc">Connect Claude Desktop, Cursor, or Hermes Agent to your live Vest Markets tab over an authenticated localhost WebSocket.</p>
+        </div>
+
+        <div class="form-rows">
+          <label class="row-control" for="opt-local-bridge">
+            <div>
+              <strong id="txt-local-bridge-label">Local MCP Bridge</strong>
+              <small>ws://127.0.0.1 — strictly loopback, authenticated via VEST_MCP_TOKEN</small>
+            </div>
+            <input type="checkbox" id="opt-local-bridge">
+          </label>
+
+          <div class="row-control">
+            <div>
+              <strong id="txt-port-label">Localhost Port (127.0.0.1)</strong>
+            </div>
+            <input type="number" id="opt-port" min="1024" max="65535" class="input-num">
+          </div>
+
+          <div class="row-control">
+            <div>
+              <strong id="txt-token-label">Auth Token (VEST_MCP_TOKEN)</strong>
+            </div>
+            <div class="token-group">
+              <code id="opt-token" class="token-code">—</code>
+              <button type="button" id="btn-copy-token" class="btn-secondary">Copy</button>
+              <button type="button" id="btn-regen-token" class="btn-secondary">Regenerate</button>
+            </div>
+          </div>
+
+          <label class="row-control" for="opt-webmcp">
+            <div>
+              <strong id="txt-webmcp-label">Expose WebMCP (navigator.modelContext / __VEST_MCP__)</strong>
+              <small id="txt-webmcp-desc">Allows in-page WebMCP clients to call enabled tools subject to the same permissions and guardrails.</small>
+            </div>
+            <input type="checkbox" id="opt-webmcp">
+          </label>
+        </div>
+
+        <div class="subhead">
+          <h2 id="txt-snippets-title">Client Config Snippets</h2>
+          <div class="snippet-tabs">
+            <button type="button" class="tab-pill is-active" data-client="claude">Claude Desktop</button>
+            <button type="button" class="tab-pill" data-client="cursor">Cursor</button>
+            <button type="button" class="tab-pill" data-client="hermes">Hermes Agent</button>
+            <button type="button" id="btn-copy-snippet" class="btn-primary">Copy</button>
+          </div>
+        </div>
+        <pre id="snippet-code" class="code-block"></pre>
+      </section>
+
+      <!-- TAB 2: PERMISSIONS -->
+      <section class="panel" data-panel="permissions" hidden>
+        <div class="panel-head">
+          <h1 id="txt-perm-title">Granular AI Tool Permissions</h1>
+          <p id="txt-perm-desc">Control exactly which tools AI agents can invoke.</p>
+        </div>
+
+        <div class="subhead">
+          <h2 id="txt-read-cat">Read-Only Tools (Default ON)</h2>
+          <label class="inline-check"><input type="checkbox" id="opt-read-master"> <span id="txt-read-master">Enabled</span></label>
+        </div>
+        <div id="list-read-tools" class="tool-table"></div>
+
+        <div class="subhead">
+          <h2 id="txt-write-cat">Write / Execution Tools (Default OFF)</h2>
+          <label class="inline-check"><input type="checkbox" id="opt-write-master"> <span id="txt-write-master">Enabled</span></label>
+        </div>
+        <div id="list-write-tools" class="tool-table"></div>
+      </section>
+
+      <!-- TAB 3: SAFETY GUARDRAILS -->
+      <section class="panel" data-panel="safety" hidden>
+        <div class="panel-head">
+          <h1 id="txt-safety-title">Execution Safety Guardrails</h1>
+          <p id="txt-safety-desc">Hard limits enforced locally inside the extension before any order or position mutation is sent to Vest.</p>
+        </div>
+
+        <div class="form-rows">
+          <div class="row-control">
+            <div>
+              <strong id="txt-max-notional">Max Order Notional (USD)</strong>
+            </div>
+            <input type="number" id="opt-max-notional" min="1" max="10000000" step="50" class="input-num">
+          </div>
+
+          <div class="row-control">
+            <div>
+              <strong id="txt-max-leverage">Max Leverage Cap (x)</strong>
+            </div>
+            <input type="number" id="opt-max-leverage" min="1" max="100" step="1" class="input-num">
+          </div>
+
+          <label class="row-control" for="opt-require-confirm">
+            <div>
+              <strong id="txt-require-confirm">Require In-Page Confirmation Modal</strong>
+              <small id="txt-require-confirm-desc">Display a native confirmation dialog on the Vest tab before executing any write tool.</small>
+            </div>
+            <input type="checkbox" id="opt-require-confirm">
+          </label>
+        </div>
+      </section>
+
+      <!-- TAB 4: KEEP-AWAKE & PROMO HELPER -->
+      <section class="panel" data-panel="keepawake" hidden>
+        <div class="panel-head">
+          <h1 id="txt-ka-title">Anti-Tab-Sleep &amp; Partner Code Helper</h1>
+          <p id="txt-ka-desc">Prevent Chrome from discarding or throttling your active Vest Markets tab.</p>
+        </div>
+
+        <div class="form-rows">
+          <label class="row-control" for="opt-keepawake">
+            <div>
+              <strong id="txt-ka-label">Anti-Tab-Sleep</strong>
+              <small id="txt-ka-detail">Combines chrome.tabs autoDiscardable=false, MV3 alarm sweep, Screen Wake Lock, and lightweight Web Lock.</small>
+            </div>
+            <input type="checkbox" id="opt-keepawake">
+          </label>
+        </div>
+
+        <div class="subhead">
+          <h2 id="txt-promo-title">KINFX VIP Partner Code Helper (Affiliate Disclosure)</h2>
+        </div>
+        <div class="disclosure-box">
+          <p id="txt-promo-disclosure"></p>
+          <a id="link-partner" href="https://next.vestmarkets.com/r/kinfx" target="_blank" rel="noopener noreferrer" class="partner-link">Open Vest Markets with KINFX</a>
+        </div>
+
+        <div class="form-rows">
+          <label class="row-control" for="opt-promo-enabled">
+            <div>
+              <strong id="txt-promo-enabled">Show 1-Click "Apply KINFX" Pill on Checkout</strong>
+            </div>
+            <input type="checkbox" id="opt-promo-enabled">
+          </label>
+
+          <label class="row-control" for="opt-promo-autofill">
+            <div>
+              <strong id="txt-promo-autofill">Auto-Fill KINFX Only When Input Is Empty (Opt-In)</strong>
+            </div>
+            <input type="checkbox" id="opt-promo-autofill">
+          </label>
+        </div>
+      </section>
+
+      <!-- TAB 5: AUDIT LOG -->
+      <section class="panel" data-panel="audit" hidden>
+        <div class="panel-head panel-head-row">
+          <div>
+            <h1 id="txt-audit-title">Local AI Tool Audit Log</h1>
+            <p id="txt-audit-desc">Last 50 MCP tool calls stored locally in Chrome storage.</p>
+          </div>
+          <button type="button" id="btn-clear-audit" class="btn-secondary">Clear Log</button>
+        </div>
+
+        <table class="audit-table">
+          <thead>
+            <tr>
+              <th id="th-time">Time</th>
+              <th id="th-tool">Tool</th>
+              <th id="th-source">Source</th>
+              <th id="th-status">Status</th>
+              <th id="th-duration">Duration</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody"></tbody>
+        </table>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

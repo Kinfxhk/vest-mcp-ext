@@ -1,0 +1,200 @@
+// Zero-dependency RFC 6455 WebSocket Server bound strictly to 127.0.0.1
+// Authenticates every upgrade request via constant-time VEST_MCP_TOKEN comparison.
+import crypto from 'node:crypto';
+import http from 'node:http';
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+
+export function constantTimeTokenEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export function encodeWsFrame(payloadBuf, opcode = 0x1) {
+  const len = payloadBuf.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x80 | opcode;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payloadBuf]);
+}
+
+function createFrameDecoder(onFrame) {
+  let buffer = Buffer.alloc(0);
+
+  return function push(chunk) {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const byte0 = buffer[0];
+      const byte1 = buffer[1];
+      const opcode = byte0 & 0x0f;
+      const masked = (byte1 & 0x80) !== 0;
+      let payloadLen = byte1 & 0x7f;
+      let offset = 2;
+
+      if (payloadLen === 126) {
+        if (buffer.length < 4) return;
+        payloadLen = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (payloadLen === 127) {
+        if (buffer.length < 10) return;
+        payloadLen = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+
+      const maskLen = masked ? 4 : 0;
+      const totalLen = offset + maskLen + payloadLen;
+      if (buffer.length < totalLen) return;
+
+      let payload = buffer.subarray(offset + maskLen, totalLen);
+      if (masked) {
+        const maskKey = buffer.subarray(offset, offset + 4);
+        const unmasked = Buffer.alloc(payloadLen);
+        for (let i = 0; i < payloadLen; i += 1) {
+          unmasked[i] = payload[i] ^ maskKey[i & 3];
+        }
+        payload = unmasked;
+      }
+
+      buffer = buffer.subarray(totalLen);
+      onFrame({ opcode, payload });
+    }
+  };
+}
+
+export function createLoopbackWsServer({
+  port = 3847,
+  token,
+  onClientConnect = () => {},
+  onClientMessage = () => {},
+  onClientClose = () => {},
+}) {
+  if (!token || typeof token !== 'string' || token.length < 32) {
+    throw new Error('VEST_MCP_TOKEN (>= 32 chars) is required');
+  }
+
+  const clients = new Set();
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(426, { 'Content-Type': 'text/plain' });
+    res.end('Upgrade Required');
+  });
+
+  server.on('upgrade', (req, socket) => {
+    try {
+      const url = new URL(req.url || '/', 'http://127.0.0.1');
+      const queryToken = url.searchParams.get('token') || '';
+      const headerAuth = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const provided = queryToken || headerAuth;
+
+      if (!constantTimeTokenEqual(provided, token)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      const key = req.headers['sec-websocket-key'];
+      if (!key || typeof key !== 'string') {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+
+      const accept = crypto.createHash('sha1').update(`${key}${WS_GUID}`).digest('base64');
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n' +
+          'Upgrade: websocket\r\n' +
+          'Connection: Upgrade\r\n' +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+
+      const client = {
+        send(obj) {
+          if (socket.destroyed) return;
+          const text = typeof obj === 'string' ? obj : JSON.stringify(obj);
+          socket.write(encodeWsFrame(Buffer.from(text, 'utf8'), 0x1));
+        },
+        close() {
+          if (socket.destroyed) return;
+          try {
+            socket.write(encodeWsFrame(Buffer.alloc(0), 0x8));
+          } catch {
+            /* ignore */
+          }
+          socket.end();
+        },
+      };
+
+      clients.add(client);
+      onClientConnect(client);
+
+      const decode = createFrameDecoder(({ opcode, payload }) => {
+        if (opcode === 0x8) {
+          client.close();
+          return;
+        }
+        if (opcode === 0x9) {
+          socket.write(encodeWsFrame(payload, 0xa)); // pong
+          return;
+        }
+        if (opcode === 0x1) {
+          onClientMessage(client, payload.toString('utf8'));
+        }
+      });
+
+      socket.on('data', decode);
+      socket.on('close', () => {
+        if (clients.delete(client)) {
+          onClientClose(client);
+        }
+      });
+      socket.on('error', () => {
+        if (clients.delete(client)) {
+          onClientClose(client);
+        }
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  return {
+    start() {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', () => {
+          server.off('error', reject);
+          const addr = server.address();
+          resolve({ host: '127.0.0.1', port: typeof addr === 'object' && addr ? addr.port : port });
+        });
+      });
+    },
+    stop() {
+      for (const c of clients) c.close();
+      clients.clear();
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+    getClientCount() {
+      return clients.size;
+    },
+    getActiveClient() {
+      for (const c of clients) return c;
+      return null;
+    },
+  };
+}

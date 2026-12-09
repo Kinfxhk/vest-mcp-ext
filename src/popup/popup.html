@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Vest MCP Bridge</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3L4 7.5v9L12 21l8-4.5v-9L12 3z"/>
+        <path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>
+      </svg>
+      <div class="brand-text">
+        <h1 id="txt-brand-title">Vest MCP Bridge</h1>
+        <span id="txt-brand-sub" class="subtitle">Unofficial AI Bridge &amp; Keep-Awake</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="btn-locale" type="button" class="icon-btn" title="Switch language">繁中</button>
+      <button id="btn-open-options" type="button" class="icon-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="kill-strip" id="kill-strip">
+    <button id="btn-kill-switch" type="button" class="kill-btn">
+      <span class="dot" id="kill-dot"></span>
+      <span class="kill-copy">
+        <strong id="txt-kill-label">Emergency Kill Switch</strong>
+        <small id="txt-kill-desc">Click to freeze all AI write tools instantly</small>
+      </span>
+    </button>
+  </section>
+
+  <section class="pane">
+    <div class="status-grid">
+      <div class="status-row">
+        <span class="status-key" id="txt-status-tab">Vest Tab</span>
+        <span class="status-val"><span class="dot" id="dot-tab"></span><span id="val-tab">—</span></span>
+      </div>
+      <div class="status-row">
+        <span class="status-key" id="txt-status-session">Vest Session</span>
+        <span class="status-val"><span class="dot" id="dot-session"></span><span id="val-session">—</span></span>
+      </div>
+      <div class="status-row">
+        <span class="status-key" id="txt-status-keepawake">Anti-Tab-Sleep</span>
+        <span class="status-val"><span class="dot" id="dot-keepawake"></span><span id="val-keepawake">—</span></span>
+      </div>
+      <div class="status-row">
+        <span class="status-key" id="txt-status-mcp">Local MCP Bridge</span>
+        <span class="status-val"><span class="dot" id="dot-mcp"></span><span id="val-mcp">—</span></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head" id="txt-quick-controls">Quick Controls</div>
+    <div class="toggle-list">
+      <label class="toggle-row" for="chk-read">
+        <span id="txt-read-tools">Read-Only Tools</span>
+        <input type="checkbox" id="chk-read">
+      </label>
+      <label class="toggle-row" for="chk-write">
+        <span id="txt-write-tools">Write / Execution Tools</span>
+        <input type="checkbox" id="chk-write">
+      </label>
+      <label class="toggle-row" for="chk-keepawake">
+        <span id="txt-keepawake">Anti-Tab-Sleep</span>
+        <input type="checkbox" id="chk-keepawake">
+      </label>
+      <label class="toggle-row" for="chk-localmcp">
+        <span id="txt-localmcp">Local MCP Bridge</span>
+        <input type="checkbox" id="chk-localmcp">
+      </label>
+    </div>
+  </section>
+
+  <section class="pane">
+    <div class="pane-head" id="txt-recent-audit">Recent AI Calls</div>
+    <div id="audit-list" class="audit-list">
+      <div class="audit-empty" id="txt-no-audit">No AI tool calls recorded yet.</div>
+    </div>
+  </section>
+
+  <footer class="footbar">
+    <button id="btn-footer-options" type="button" class="link-btn">Open Full Settings &amp; MCP Config</button>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

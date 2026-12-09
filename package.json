@@ -1,0 +1,16 @@
+{
+  "name": "vest-mcp-ext",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Vest MCP Bridge — Standalone Chrome MV3 extension + local MCP server for Vest Markets",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "build": "node scripts/build.mjs",
+    "assets": "node scripts/generate-assets.mjs",
+    "mcp-server": "node mcp-server/index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

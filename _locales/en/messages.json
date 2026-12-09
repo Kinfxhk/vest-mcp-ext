@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Vest MCP Bridge — AI & Tab Keep-Awake (Unofficial)"
+  },
+  "extShortName": {
+    "message": "Vest MCP"
+  },
+  "extDesc": {
+    "message": "Unofficial MCP bridge & anti-tab-sleep for Vest Markets. Granular AI permissions, safety caps, and optional KINFX helper."
+  }
+}

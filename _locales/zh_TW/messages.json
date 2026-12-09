@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Vest MCP Bridge — AI 橋接與防休眠（非官方）"
+  },
+  "extShortName": {
+    "message": "Vest MCP"
+  },
+  "extDesc": {
+    "message": "非官方 Vest Markets MCP 橋接與防分頁休眠工具。支援細緻 AI 權限開關、安全限額及可選 KINFX 優惠碼助手。"
+  }
+}
