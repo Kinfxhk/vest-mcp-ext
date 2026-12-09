@@ -32,13 +32,12 @@ export const MSG = Object.freeze({
   HEARTBEAT: 'vmb:heartbeat',
   TAB_STATUS_UPDATE: 'vmb:tab-status-update',
   SETTINGS_UPDATED: 'vmb:settings-updated',
-  MCP_JSONRPC: 'vmb:mcp-jsonrpc',
-  PUBLIC_API_FETCH: 'vmb:public-api-fetch',
-  REQUEST_WRITE_CONFIRM: 'vmb:request-write-confirm',
+  AUTH_OBSERVED: 'vmb:auth-observed',
   GET_CONFIRM_REQUEST: 'vmb:get-confirm-request',
   RESOLVE_WRITE_CONFIRM: 'vmb:resolve-write-confirm',
 });
 
 export const ALARM_NAMES = Object.freeze({
   KEEP_AWAKE_SWEEP: 'vmb-keep-awake-sweep',
+  WS_KEEPALIVE: 'vmb-ws-keepalive',
 });

@@ -18,11 +18,15 @@ export function createLocalMcpBridgeServer({
   const wsServer = createLoopbackWsServer({
     port,
     token,
-    onClientMessage(_client, rawText) {
+    onClientMessage(client, rawText) {
       let msg;
       try {
         msg = JSON.parse(rawText);
       } catch {
+        return;
+      }
+      if (msg?.type === 'ping') {
+        client.send({ type: 'pong', ts: Date.now() });
         return;
       }
       if (msg?.type === 'mcp_response' && msg.requestId && pending.has(msg.requestId)) {

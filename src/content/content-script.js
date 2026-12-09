@@ -1,18 +1,26 @@
 // Vest MCP Bridge — MV3 Content Script Loader (ISOLATED world, run_at: document_start)
-// Synchronously creates a private MessageChannel and transfers port2 to the MAIN-world bridge
-// before any page script executes, then loads the isolated ES module orchestrator.
+// Receives one-way passive auth-header observations from MAIN world and forwards them
+// strictly to the isolated MV3 service worker (cached in SW RAM only, never persisted).
+// Zero command listeners, zero MessagePort IPC, zero page-triggered API execution.
 (() => {
   if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
 
-  let bridgePort = null;
-  if (typeof MessageChannel === 'function') {
-    const channel = new MessageChannel();
-    bridgePort = channel.port1;
-    window.postMessage('vmb:port-init', window.location.origin, [channel.port2]);
-  }
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== window.location.origin) return;
+    const data = ev.data;
+    if (!data || typeof data !== 'object' || data.type !== 'vmb:auth-header') return;
+    if (typeof data.bearer !== 'string' || !/^Bearer\s+\S+/i.test(data.bearer)) return;
+    chrome.runtime
+      .sendMessage({
+        type: 'vmb:auth-observed',
+        bearer: data.bearer,
+        pathname: typeof data.pathname === 'string' ? data.pathname : '',
+      })
+      .catch(() => {});
+  });
 
   import(chrome.runtime.getURL('src/content/main.js'))
-    .then((mod) => mod?.bootstrapVestMcpContent?.({ bridgePort }))
+    .then((mod) => mod?.bootstrapVestMcpContent?.())
     .catch(() => {
       /* ignore invalidated context on extension reload */
     });

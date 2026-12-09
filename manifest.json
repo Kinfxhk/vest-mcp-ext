@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "116",
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
   "description": "__MSG_extDesc__",
@@ -17,6 +18,7 @@
   ],
   "host_permissions": [
     "https://next.vestmarkets.com/*",
+    "https://api-gateway.hz.vestmarkets.com/*",
     "https://server-prod.hz.vestmarkets.com/*"
   ],
   "background": {
@@ -61,14 +63,8 @@
         "src/content/main.js",
         "src/content/keep-awake.js",
         "src/content/promo-helper.js",
-        "src/content/mcp-executor.js",
-        "src/content/ws-bridge.js",
         "src/shared/constants.js",
-        "src/shared/tools.js",
         "src/shared/settings.js",
-        "src/shared/guardrails.js",
-        "src/shared/mcp-protocol.js",
-        "src/shared/public-market-api.js",
         "src/shared/i18n.js"
       ],
       "matches": [

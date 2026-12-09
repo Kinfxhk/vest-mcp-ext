@@ -1,16 +1,21 @@
 // Vest MCP Bridge — Localhost WebSocket Bridge Client (Pure ES module)
+// Runs inside the MV3 Service Worker (Chrome 116+ native WebSocket -> sends Origin: chrome-extension://<32-char-id>).
 // Strictly connects ONLY to ws://127.0.0.1:<port>/?token=<VEST_MCP_TOKEN>.
 import { buildLoopbackWsUrl, isStrictLoopbackWsUrl } from '../shared/settings.js';
 
 export const WS_BACKOFF_INITIAL_MS = 1000;
 export const WS_BACKOFF_MAX_MS = 20_000;
+export const WS_PING_INTERVAL_MS = 20_000;
 
 export function createLocalWsBridge({
   getSettings,
   handleJsonRpc,
   WebSocketImpl = undefined,
+  pingIntervalMs = WS_PING_INTERVAL_MS,
   setTimeoutFn = (...args) => globalThis.setTimeout(...args),
   clearTimeoutFn = (id) => globalThis.clearTimeout(id),
+  setIntervalFn = (...args) => globalThis.setInterval(...args),
+  clearIntervalFn = (id) => globalThis.clearInterval(id),
   onStatusChange = () => {},
 }) {
   let ws = null;
@@ -18,6 +23,7 @@ export function createLocalWsBridge({
   let status = 'disconnected'; // 'disconnected' | 'connecting' | 'connected'
   let shouldRun = false;
   let reconnectTimer = null;
+  let pingTimer = null;
   let backoffMs = WS_BACKOFF_INITIAL_MS;
 
   function setStatus(next) {
@@ -37,7 +43,31 @@ export function createLocalWsBridge({
     }
   }
 
+  function clearPing() {
+    if (pingTimer !== null) {
+      clearIntervalFn(pingTimer);
+      pingTimer = null;
+    }
+  }
+
+  function startPing(sock) {
+    clearPing();
+    if (!pingIntervalMs || pingIntervalMs <= 0) return;
+    pingTimer = setIntervalFn(() => {
+      if (ws !== sock) {
+        clearPing();
+        return;
+      }
+      try {
+        sock.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      } catch {
+        /* ignore */
+      }
+    }, pingIntervalMs);
+  }
+
   function closeSocket() {
+    clearPing();
     const sock = ws;
     ws = null;
     activeUrl = null;
@@ -99,6 +129,7 @@ export function createLocalWsBridge({
         if (ws !== sock) return;
         backoffMs = WS_BACKOFF_INITIAL_MS;
         setStatus('connected');
+        startPing(sock);
       };
 
       sock.onmessage = async (event) => {
@@ -110,6 +141,7 @@ export function createLocalWsBridge({
           return;
         }
         if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'pong') return;
         if (msg.type === 'ping') {
           try {
             sock.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
@@ -142,12 +174,14 @@ export function createLocalWsBridge({
 
       sock.onclose = () => {
         if (ws !== sock) return;
+        clearPing();
         ws = null;
         activeUrl = null;
         setStatus('disconnected');
         if (shouldRun) scheduleReconnect();
       };
     } catch {
+      clearPing();
       ws = null;
       activeUrl = null;
       setStatus('disconnected');

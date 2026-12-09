@@ -4,7 +4,7 @@ import net from 'node:net';
 import test from 'node:test';
 import { createLocalMcpBridgeServer } from '../mcp-server/index.js';
 import { createLoopbackWsServer, isAllowedWsOrigin } from '../mcp-server/ws-server.js';
-import { createLocalWsBridge } from '../src/content/ws-bridge.js';
+import { createLocalWsBridge } from '../src/background/ws-bridge.js';
 import { createMcpRouter } from '../src/shared/mcp-protocol.js';
 import { createDefaultSettings, generateAuthToken } from '../src/shared/settings.js';
 
@@ -45,6 +45,7 @@ function rawHttpUpgrade({ port, path, headers = {} }) {
 test('WS server enforces strict Origin header (403 for web origins) and payload size cap (close 1009)', async () => {
   assert.equal(isAllowedWsOrigin(undefined), true);
   assert.equal(isAllowedWsOrigin('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), true);
+  assert.equal(isAllowedWsOrigin('https://next.vestmarkets.com'), false);
   assert.equal(isAllowedWsOrigin('https://evil.example'), false);
   assert.equal(isAllowedWsOrigin('http://127.0.0.1:8080'), false);
   assert.equal(isAllowedWsOrigin('null'), false);
@@ -54,7 +55,15 @@ test('WS server enforces strict Origin header (403 for web origins) and payload 
   const { port } = await wsServer.start();
 
   try {
-    // 1. Foreign web origin rejected with HTTP 403 even with a valid token
+    // 1. Vest web page origin rejected with HTTP 403 (WS client must run in service worker, never content script)
+    const vestPageStatus = await rawHttpUpgrade({
+      port,
+      path: `/?token=${token}`,
+      headers: { Origin: 'https://next.vestmarkets.com' },
+    });
+    assert.match(vestPageStatus, /^HTTP\/1\.1 403\b/);
+
+    // 2. Foreign web origin rejected with HTTP 403 even with a valid token
     const evilStatus = await rawHttpUpgrade({
       port,
       path: `/?token=${token}`,

@@ -46,27 +46,26 @@ function render(state) {
   el('txt-kill-desc').textContent = t(loc, killActive ? 'killSwitchActive' : 'killSwitchIdle');
 
   // Status rows
+  const wsState = state.wsStatus || activeTab?.wsStatus || 'disconnected';
+  const hasSession = state.hasSession === true || activeTab?.hasSession === true;
   if (activeTab) {
     setDot('dot-tab', 'ok');
     el('val-tab').textContent = activeTab.symbol || t(loc, 'detected');
-    setDot('dot-session', activeTab.hasSession ? 'ok' : 'warn');
-    el('val-session').textContent = t(loc, activeTab.hasSession ? 'ready' : 'waiting');
+    setDot('dot-session', hasSession ? 'ok' : 'warn');
+    el('val-session').textContent = t(loc, hasSession ? 'ready' : 'waiting');
     const kaActive = settings.keepAwake?.enabled && activeTab.keepAwakeRunning;
     setDot('dot-keepawake', kaActive ? 'ok' : '');
     el('val-keepawake').textContent = t(loc, kaActive ? 'active' : 'inactive');
-    const wsState = activeTab.wsStatus || 'disconnected';
-    setDot('dot-mcp', wsState === 'connected' ? 'ok' : wsState === 'connecting' ? 'warn' : '');
-    el('val-mcp').textContent = t(loc, wsState);
   } else {
     setDot('dot-tab', '');
     el('val-tab').textContent = t(loc, 'notFound');
-    setDot('dot-session', '');
-    el('val-session').textContent = '—';
+    setDot('dot-session', hasSession ? 'ok' : '');
+    el('val-session').textContent = hasSession ? t(loc, 'ready') : '—';
     setDot('dot-keepawake', settings.keepAwake?.enabled ? 'warn' : '');
     el('val-keepawake').textContent = t(loc, settings.keepAwake?.enabled ? 'active' : 'inactive');
-    setDot('dot-mcp', '');
-    el('val-mcp').textContent = t(loc, 'disconnected');
   }
+  setDot('dot-mcp', wsState === 'connected' ? 'ok' : wsState === 'connecting' ? 'warn' : '');
+  el('val-mcp').textContent = t(loc, wsState);
 
   // Quick toggles
   el('chk-read').checked = settings.permissions?.readEnabled === true;

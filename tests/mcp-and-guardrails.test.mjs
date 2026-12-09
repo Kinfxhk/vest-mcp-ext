@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createMcpExecutor, resolveTickerPrice } from '../src/content/mcp-executor.js';
+import { createMcpExecutor, resolveTickerPrice } from '../src/background/mcp-executor.js';
 import {
   createAuditEntry,
   evaluateToolPermission,
@@ -21,6 +21,7 @@ import {
   verifyAuthToken,
 } from '../src/shared/settings.js';
 import { READ_TOOLS, WRITE_TOOLS } from '../src/shared/tools.js';
+import { createVestGatewayClient } from '../src/shared/vest-gateway-api.js';
 
 test('default settings: read tools ON, write tools OFF, webMcpEnabled OFF, kill switch OFF', () => {
   const s = createDefaultSettings();
@@ -374,6 +375,18 @@ test('public /v2 market API URLs, closePrice/markPrice notional resolution, fund
   assert.equal(swAcct.ok, false);
   assert.equal(swAcct.code, 'ACCOUNT_SWITCH_UNSUPPORTED');
 
+  const swAcctNum = await executor.executeTool('vest_switch_workspace', { accountId: 123, symbol: 'ETH-PERP' });
+  assert.equal(swAcctNum.ok, false);
+  assert.equal(swAcctNum.code, 'ACCOUNT_SWITCH_UNSUPPORTED');
+
+  const swAcctZero = await executor.executeTool('vest_switch_workspace', { accountId: 0, symbol: 'ETH-PERP' });
+  assert.equal(swAcctZero.ok, false);
+  assert.equal(swAcctZero.code, 'ACCOUNT_SWITCH_UNSUPPORTED');
+
+  const swAcctObj = await executor.executeTool('vest_switch_workspace', { accountId: { id: 'a1' }, symbol: 'ETH-PERP' });
+  assert.equal(swAcctObj.ok, false);
+  assert.equal(swAcctObj.code, 'ACCOUNT_SWITCH_UNSUPPORTED');
+
   const swSym = await executor.executeTool('vest_switch_workspace', { symbol: 'ETH-PERP' });
   assert.equal(swSym.ok, true);
   assert.equal(swSym.data.navigated.navigatedTo, '/trade/ETH-PERP');
@@ -385,4 +398,47 @@ test('public /v2 market API URLs, closePrice/markPrice notional resolution, fund
   const closeWithId = await executor.executeTool('vest_close_position', { positionId: 'pos-99', symbol: 'BTC-PERP' });
   assert.equal(closeWithId.ok, true);
   assert.equal(closeWithId.data.positionId, 'pos-99');
+});
+
+test('SW-owned Vest Gateway API client caches Bearer in RAM only, calls api-gateway directly, and scrubs secrets', async () => {
+  const calls = [];
+  const client = createVestGatewayClient({
+    fetchImpl: async (url, init) => {
+      calls.push({ url, init });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          accounts: [{ id: 'acc-1', equity: '1000' }],
+          accessToken: 'should-be-scrubbed',
+          note: 'Bearer secret-jwt',
+        }),
+      };
+    },
+  });
+
+  assert.equal(client.hasSession(), false);
+  const unauth = await client.callGatewayApi('get-active-accounts');
+  assert.equal(unauth.ok, false);
+  assert.equal(unauth.status, 401);
+  assert.equal(unauth.error, 'NO_VEST_SESSION');
+
+  // Non-primary path without sub-account JWT is ignored
+  assert.equal(client.observeBearer('Bearer primary-tok-123', '/v3/positions/opened'), false);
+  assert.equal(client.hasSession(), false);
+
+  // Primary path populates ephemeral in-memory session
+  assert.equal(client.observeBearer('Bearer primary-tok-123', '/v3/accounts'), true);
+  assert.equal(client.hasSession(), true);
+
+  const res = await client.callGatewayApi('get-active-accounts');
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api-gateway.hz.vestmarkets.com/v3/capital/accounts/active');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer primary-tok-123');
+  assert.equal(res.data.accessToken, undefined);
+  assert.equal(res.data.note, '[REDACTED]');
+
+  client.clearSession();
+  assert.equal(client.hasSession(), false);
 });

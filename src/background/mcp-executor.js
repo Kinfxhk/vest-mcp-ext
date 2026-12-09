@@ -1,4 +1,5 @@
 // Vest MCP Bridge — Tool & Resource Executor with Permission & Guardrail Enforcement (Pure ES module)
+// Runs strictly inside the isolated MV3 Service Worker.
 import {
   createAuditEntry,
   evaluateToolPermission,
@@ -408,8 +409,11 @@ export function createMcpExecutor({
 
       if (toolName === 'vest_switch_workspace') {
         const symbol = normalizeSymbol(args.symbol);
-        const requestedAccountId = typeof args.accountId === 'string' ? args.accountId.trim() : '';
-        if (requestedAccountId) {
+        const hasAccountId =
+          args.accountId !== undefined &&
+          args.accountId !== null &&
+          (typeof args.accountId !== 'string' || args.accountId.trim() !== '');
+        if (hasAccountId) {
           return finish(
             {
               ok: false,

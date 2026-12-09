@@ -117,7 +117,7 @@ function render(state) {
   el('btn-locale').textContent = loc === 'zh_TW' ? 'Switch to English' : '切換至繁體中文';
 
   // Top bar status
-  const wsStatus = activeTab?.wsStatus || 'disconnected';
+  const wsStatus = state.wsStatus || activeTab?.wsStatus || 'disconnected';
   el('dot-ws').className = `dot ${wsStatus === 'connected' ? 'ok' : wsStatus === 'connecting' ? 'warn' : ''}`;
   el('txt-ws-status').textContent = `${t(loc, 'statusMcpBridge')}: ${t(loc, wsStatus)}`;
   el('txt-tab-status').textContent = activeTab
