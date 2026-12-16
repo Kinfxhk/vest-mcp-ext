@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { execInfoZip } from '../scripts/info-zip.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -144,9 +144,14 @@ test('all icons and CWS store assets are RGB PNGs with NO alpha channel (colorTy
 });
 
 test('CWS ZIP exists and has manifest.json at archive root', () => {
+  // dist/ is gitignored. `npm test` runs `npm run build` first so this archive exists on a clean checkout.
   const zipPath = path.join(ROOT, 'dist/vest-mcp-ext-cws.zip');
-  assert.equal(fs.existsSync(zipPath), true, 'Missing dist/vest-mcp-ext-cws.zip');
-  const listing = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).split('\n');
+  assert.equal(
+    fs.existsSync(zipPath),
+    true,
+    'Missing dist/vest-mcp-ext-cws.zip. `npm test` runs `npm run build` first. Packaging needs Info-ZIP `zip` and `unzip` on PATH.',
+  );
+  const listing = execInfoZip('unzip', ['-Z1', zipPath], { encoding: 'utf8' }).split('\n');
   assert.equal(listing.includes('manifest.json'), true, 'manifest.json must be at ZIP root');
   assert.equal(listing.includes('src/confirm/confirm.html'), true, 'confirm.html must be packaged in ZIP');
   assert.equal(listing.includes('src/background/mcp-executor.js'), true, 'src/background/mcp-executor.js must be packaged in ZIP');
