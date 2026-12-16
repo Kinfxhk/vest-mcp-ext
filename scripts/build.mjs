@@ -3,10 +3,13 @@
 // Produces:
 //   1. dist/vest-mcp-ext-unpacked/ (ready for Chrome Load Unpacked)
 //   2. dist/vest-mcp-ext-cws.zip   (manifest.json at archive root, ready for CWS upload)
-import { execFileSync } from 'node:child_process';
+//
+// Requires Info-ZIP `zip` and `unzip` on PATH. macOS includes both.
+// Debian/Ubuntu: sudo apt-get install zip unzip.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execInfoZip } from './info-zip.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -67,10 +70,19 @@ for (const item of INCLUDE) {
   copyRecursive(path.join(ROOT, item), path.join(UNPACKED_DIR, item));
 }
 
-execFileSync('zip', ['-r', '-X', ZIP_PATH, '.'], { cwd: UNPACKED_DIR, stdio: 'pipe' });
+let zipListing;
+try {
+  execInfoZip('zip', ['-r', '-X', ZIP_PATH, '.'], { cwd: UNPACKED_DIR, stdio: 'pipe' });
+  zipListing = execInfoZip('unzip', ['-Z1', ZIP_PATH], { encoding: 'utf8' });
+} catch (err) {
+  if (err && err.code === 'ENOENT') {
+    console.error(err.message);
+    process.exit(1);
+  }
+  throw err;
+}
 
 // Verify manifest.json is at archive root
-const zipListing = execFileSync('unzip', ['-Z1', ZIP_PATH], { encoding: 'utf8' });
 assert(zipListing.split('\n').includes('manifest.json'), 'manifest.json must be at CWS ZIP root');
 
 const sizeKb = (fs.statSync(ZIP_PATH).size / 1024).toFixed(1);

@@ -14,6 +14,9 @@ Standalone, Chrome Web Store-ready Manifest V3 extension + zero-dependency local
 - **Transparent Partner Code Helper (`KINFX`)**: Affiliate-disclosed 1-click `Apply KINFX (10% Eval / 5% Instant)` pill on checkout pages (`https://next.vestmarkets.com/r/kinfx`). Never overwrites a non-empty user-typed code.
 
 ## Quick Start
+
+Packaging uses the system `zip` and `unzip` commands (Info-ZIP). macOS includes both. On Debian/Ubuntu: `sudo apt-get install zip unzip`.
+
 1. Build the unpacked folder & CWS ZIP:
    ```bash
    npm run assets
@@ -24,10 +27,14 @@ Standalone, Chrome Web Store-ready Manifest V3 extension + zero-dependency local
 4. Open `https://next.vestmarkets.com` and log in. The extension connects automatically to `ws://127.0.0.1:3847` when your MCP client starts `mcp-server/index.js`.
 
 ## Development & Tests
+
+`npm test` builds the Chrome Web Store package, then runs the suite. The zip check lists that real archive and requires `manifest.json` at the archive root. `zip` and `unzip` must be on `PATH` (see Quick Start).
+
 ```bash
 npm test
-npm run build
 ```
+
+`npm run build` alone writes `dist/vest-mcp-ext-unpacked/` and `dist/vest-mcp-ext-cws.zip`.
 
 ## Privacy & License
 100% local-only, zero telemetry. See [`PRIVACY.md`](PRIVACY.md).
