@@ -21,7 +21,7 @@
   }
 
   const GATEWAY_ORIGIN = 'https://api-gateway.hz.vestmarkets.com';
-  const lastSeenByKey = new Map(); // pathname -> last bearer string
+  const lastSeenByKey = new Map(); // Suppress bursts, but re-observe after a worker restart.
 
   function parseGatewayUrl(raw) {
     try {
@@ -66,9 +66,11 @@
   function notifyObservedBearer(bearer, pathname) {
     if (!bearer || !/^Bearer\s+\S+/i.test(bearer)) return;
     const key = pathname || '/';
-    if (lastSeenByKey.get(key) === bearer) return;
+    const last = lastSeenByKey.get(key);
+    const now = Date.now();
+    if (last?.bearer === bearer && now - last.at < 15_000) return;
     if (lastSeenByKey.size > 64) lastSeenByKey.clear();
-    lastSeenByKey.set(key, bearer);
+    lastSeenByKey.set(key, { bearer, at: now });
     try {
       window.postMessage(
         {

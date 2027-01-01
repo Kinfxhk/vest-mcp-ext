@@ -125,6 +125,8 @@ export function createLocalWsBridge({
       const sock = new WsCtor(url);
       ws = sock;
 
+      const requests = new Set();
+
       sock.onopen = () => {
         if (ws !== sock) return;
         backoffMs = WS_BACKOFF_INITIAL_MS;
@@ -150,20 +152,26 @@ export function createLocalWsBridge({
           }
           return;
         }
+        if (msg.type === 'mcp_cancel') {
+          requests.delete(msg.requestId);
+          return;
+        }
         if (msg.type === 'mcp_request' && msg.requestId && msg.payload) {
-          const response = await handleJsonRpc(msg.payload, { source: 'local-mcp' });
-          if (ws === sock) {
-            try {
-              sock.send(
-                JSON.stringify({
-                  type: 'mcp_response',
-                  requestId: msg.requestId,
-                  payload: response,
-                }),
-              );
-            } catch {
-              /* ignore */
-            }
+          const isActive = () => ws === sock && requests.has(msg.requestId) &&
+            (!Number.isFinite(msg.expiresAt) || Date.now() < msg.expiresAt);
+          requests.add(msg.requestId);
+          try {
+            const response = await handleJsonRpc(msg.payload, { source: 'local-mcp', isActive });
+            if (!isActive()) return;
+            sock.send(JSON.stringify({
+              type: 'mcp_response',
+              requestId: msg.requestId,
+              payload: response,
+            }));
+          } catch {
+            /* connection closed during the request */
+          } finally {
+            requests.delete(msg.requestId);
           }
         }
       };
@@ -176,14 +184,12 @@ export function createLocalWsBridge({
         if (ws !== sock) return;
         clearPing();
         ws = null;
-        activeUrl = null;
         setStatus('disconnected');
         if (shouldRun) scheduleReconnect();
       };
     } catch {
       clearPing();
       ws = null;
-      activeUrl = null;
       setStatus('disconnected');
       if (shouldRun) scheduleReconnect();
     }

@@ -64,7 +64,6 @@
         "src/content/keep-awake.js",
         "src/content/promo-helper.js",
         "src/shared/constants.js",
-        "src/shared/settings.js",
         "src/shared/i18n.js"
       ],
       "matches": [

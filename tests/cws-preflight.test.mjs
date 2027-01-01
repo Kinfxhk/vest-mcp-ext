@@ -153,3 +153,16 @@ test('CWS ZIP exists and has manifest.json at archive root', () => {
   assert.equal(listing.includes('src/background/ws-bridge.js'), true, 'src/background/ws-bridge.js must be packaged in ZIP');
   assert.equal(listing.includes('src/shared/vest-gateway-api.js'), true, 'src/shared/vest-gateway-api.js must be packaged in ZIP');
 });
+
+test('the isolated content module and all its imports are in web_accessible_resources', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+  const resources = manifest.web_accessible_resources[0].resources;
+  const modules = new Set(['src/content/main.js']);
+  for (const file of modules) {
+    assert.ok(resources.includes(file), 'Missing content import ' + file);
+    const source = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    for (const [, spec] of source.matchAll(/^import\s+[^;]+?from\s+['"]([^'"]+)['"]/gm)) {
+      modules.add(path.posix.join(path.posix.dirname(file), spec));
+    }
+  }
+});

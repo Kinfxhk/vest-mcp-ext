@@ -248,7 +248,8 @@ test('auth token validation, strict loopback WS URL enforcement, and audit redac
   const token = generateAuthToken();
   assert.equal(token.length, 64);
   assert.equal(verifyAuthToken(token, token), true);
-  assert.equal(verifyAuthToken(token, `${token.slice(0, 63)}0`), false);
+  const differentLastDigit = token.endsWith('0') ? '1' : '0';
+  assert.equal(verifyAuthToken(token, token.slice(0, -1) + differentLastDigit), false);
 
   const validUrl = buildLoopbackWsUrl({ port: 3847, token });
   assert.equal(isStrictLoopbackWsUrl(validUrl), true);
@@ -441,4 +442,123 @@ test('SW-owned Vest Gateway API client caches Bearer in RAM only, calls api-gate
 
   client.clearSession();
   assert.equal(client.hasSession(), false);
+});
+
+function writeFixture(confirmWrite = async () => true) {
+  const settings = createDefaultSettings();
+  settings.permissions.writeEnabled = true;
+  for (const tool of WRITE_TOOLS) settings.permissions.tools[tool.name] = true;
+  const writes = [];
+  const executor = createMcpExecutor({
+    getSettings: () => settings,
+    confirmWrite,
+    bridgeCall: async (op, payload) => {
+      if (op.startsWith('get-ticker')) return { ok: true, data: { data: [{ symbol: 'BTC', markPrice: 1000 }] } };
+      if (op === 'get-opened-positions') return { ok: true, data: [] };
+      writes.push([op, payload]);
+      return { ok: true, data: {} };
+    },
+  });
+  return { ...executor, writes, settings };
+}
+
+test('order caps use quantity and the limit or live price even with a lower estimate', async () => {
+  const { executeTool, writes } = writeFixture();
+  const args = { symbol: 'BTC', qty: 1, side: 'long', notionalUsd: 10 };
+  for (const extra of [{ orderType: 'limit', price: 600 }, { orderType: 'market', price: 10 }]) {
+    assert.equal((await executeTool('vest_place_order', { ...args, ...extra })).code, 'NOTIONAL_LIMIT_EXCEEDED');
+  }
+  assert.equal((await executeTool('vest_place_order', { ...args, orderType: 'limit' })).code, 'INVALID_PARAMS');
+  assert.equal((await executeTool('vest_place_order', { ...args, orderType: 'typo' })).code, 'INVALID_PARAMS');
+  assert.equal((await executeTool('vest_place_order', { ...args, symbol: 'UNKNOWN' })).code, 'NOTIONAL_UNKNOWN');
+  assert.equal(writes.length, 0);
+  const ok = await executeTool('vest_place_order', { ...args, qty: 0.25 });
+  assert.equal(ok.data.notionalUsd, 250);
+  assert.equal(writes.length, 1);
+});
+
+test('only omitted quantity requests a full close, and unresolved stops cannot report success', async () => {
+  const { executeTool, writes } = writeFixture();
+  const position = { positionId: 'pos' };
+  for (const qty of [0, -1, null, 'invalid', true]) {
+    assert.equal((await executeTool('vest_close_position', { ...position, qty })).code, 'INVALID_PARAMS');
+  }
+  for (const extra of [{}, { autoBreakeven: true }, { autoBreakeven: true, takeProfitPrice: 22 }]) {
+    assert.equal((await executeTool('vest_set_tp_sl', { ...position, ...extra })).ok, false);
+  }
+  assert.equal(writes.length, 0);
+  await executeTool('vest_close_position', { ...position, qty: 1 });
+  await executeTool('vest_close_position', position);
+  assert.deepEqual(writes.map(([op]) => op), ['positions-reduce', 'positions-close']);
+});
+
+test('revocation or request expiry during confirmation prevents a late write', async () => {
+  for (const change of ['killSwitch', 'expired']) {
+    let active = true;
+    const { executeTool, writes, settings } = writeFixture(async () => {
+      if (change === 'killSwitch') settings.safety.killSwitch = true;
+      else active = false;
+      return true;
+    });
+    const res = await executeTool('vest_cancel_order', { orderId: 'order' }, { isActive: () => active });
+    assert.equal(res.ok, false);
+    assert.equal(writes.length, 0);
+  }
+});
+
+test('nested data arrays are available to history and count reflects the requested limit', async () => {
+  const { executeTool } = createMcpExecutor({
+    getSettings: () => createDefaultSettings(),
+    bridgeCall: async () => ({ ok: true, data: { data: [{ id: 1 }, { id: 2 }] } }),
+  });
+  const res = await executeTool('vest_get_trade_history', { limit: 1 });
+  assert.deepEqual(res.data, { trades: [{ id: 1 }], count: 1 });
+});
+
+test('delayed page account JWTs cannot seed or replace the worker session cache', async () => {
+  const calls = [];
+  const issued = generateAuthToken();
+  const client = createVestGatewayClient({ fetchImpl: async (url, { headers }) => {
+    calls.push(headers.Authorization);
+    return { ok: true, json: async () => url.endsWith('/account-token') ? { token: issued } : {} };
+  } });
+  const payload = Buffer.from(JSON.stringify({ accountId: 'a' })).toString('base64url');
+  const observeAccount = (path) => client.observeBearer(`Bearer test.${payload}.fixture`, path);
+  const read = () => client.callGatewayApi('get-opened-positions', { accountId: 'a' });
+  client.observeBearer('Bearer prior', '/v3/accounts');
+  client.observeBearer('Bearer current', '/v3/accounts');
+  observeAccount('/v3/positions/opened');
+  assert.equal((await read()).ok, true);
+  observeAccount('/v3/accounts');
+  assert.equal((await read()).ok, true);
+  assert.deepEqual(calls, ['Bearer current', `Bearer ${issued}`, `Bearer ${issued}`]);
+  client.clearSession();
+  assert.equal(observeAccount('/v3/accounts'), false);
+  assert.equal(client.hasSession(), false);
+});
+
+test('swapping the primary session drops cached and in-flight account tokens', async () => {
+  let unblock;
+  const wait = new Promise((resolve) => { unblock = resolve; });
+  const issued = new Map([1, 2, 3].map(id => [`Bearer session${id}`, generateAuthToken()]));
+  const sent = [];
+  const client = createVestGatewayClient({ fetchImpl: async (url, { headers }) => {
+    if (url.endsWith('/account-token')) {
+      if (headers.Authorization === 'Bearer session1') await wait;
+      return { ok: true, json: async () => ({ token: issued.get(headers.Authorization) }) };
+    }
+    sent.push(headers.Authorization);
+    return { ok: true, json: async () => ({}) };
+  } });
+  const observe = (id) => client.observeBearer('Bearer session' + id, '/v3/accounts');
+  const read = () => client.callGatewayApi('get-opened-positions', { accountId: 'a' });
+  observe(1);
+  const pending = read();
+  observe(2);
+  unblock();
+  assert.equal((await pending).ok, false);
+  await read();
+  observe(3);
+  await read();
+  assert.deepEqual(sent, [`Bearer ${issued.get('Bearer session2')}`, `Bearer ${issued.get('Bearer session3')}`]);
 });

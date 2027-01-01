@@ -74,15 +74,13 @@ export function validateWriteGuardrails({
     const maxNotional = Number(safety.maxOrderNotionalUsd);
     const maxLeverage = Number(safety.maxLeverage);
 
-    const notional = Number.isFinite(resolvedNotionalUsd) && resolvedNotionalUsd > 0
-      ? resolvedNotionalUsd
-      : Number(args.notionalUsd);
+    const notional = resolvedNotionalUsd;
 
     if (!Number.isFinite(notional) || notional <= 0) {
       return {
         allowed: false,
         code: 'NOTIONAL_UNKNOWN',
-        reason: 'Unable to determine order USD notional. Provide notionalUsd or ensure live ticker price is available.',
+        reason: 'Unable to determine order USD notional. Check the limit price or live ticker.',
       };
     }
 

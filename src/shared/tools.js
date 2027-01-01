@@ -151,7 +151,7 @@ export const TOOL_DEFINITIONS = Object.freeze([
         orderType: { type: 'string', enum: ['market', 'limit'], default: 'market' },
         price: { type: 'number', exclusiveMinimum: 0, description: 'Limit price (required for limit orders).' },
         leverage: { type: 'number', exclusiveMinimum: 0, description: 'Optional leverage override (capped by safety guardrail).' },
-        notionalUsd: { type: 'number', exclusiveMinimum: 0, description: 'Optional explicit USD notional estimate.' },
+        notionalUsd: { type: 'number', exclusiveMinimum: 0, description: 'Optional estimate. Caps use quantity times the limit or live price.' },
         timeInForce: { type: 'string', enum: ['IOC', 'FOK', 'GTC'], description: 'Time in force.' },
       },
       required: ['symbol', 'side', 'qty'],

@@ -122,13 +122,15 @@ export function createVestGatewayClient({ fetchImpl = (...args) => globalThis.fe
     const trimmed = bearer.trim();
     if (!/^Bearer\s+\S+/i.test(trimmed)) return false;
 
-    const subAcct = extractJwtAccountId(decodeJwtPayload(trimmed));
-    if (subAcct) {
-      accountTokenCache.set(subAcct, { token: trimmed, expiresAt: Date.now() + ACCOUNT_TOKEN_TTL_MS });
-      return true;
-    }
+    // Page observations can arrive after rotation and carry no reliable session binding.
+    // Only a lookup started by this worker under the current primary may seed the cache.
+    if (extractJwtAccountId(decodeJwtPayload(trimmed))) return false;
     if (!isPrimaryVestPath(pathname)) return false;
-    primaryBearer = trimmed;
+    if (trimmed !== primaryBearer) {
+      accountTokenCache.clear();
+      accountTokenInflight.clear();
+      primaryBearer = trimmed;
+    }
     return true;
   }
 
@@ -157,16 +159,17 @@ export function createVestGatewayClient({ fetchImpl = (...args) => globalThis.fe
       const raw = data?.token || data?.accountToken || data?.accessToken || data?.data?.token || '';
       if (!raw || typeof raw !== 'string') throw new Error('ACCOUNT_TOKEN_EMPTY');
       const bearer = /^Bearer\s+/i.test(raw) ? raw.trim() : `Bearer ${raw.trim()}`;
+      if (accountTokenInflight.get(id) !== p) throw new Error('VEST_SESSION_CHANGED');
       accountTokenCache.set(id, { token: bearer, expiresAt: Date.now() + ACCOUNT_TOKEN_TTL_MS });
       return bearer;
     })().finally(() => {
-      accountTokenInflight.delete(id);
+      if (accountTokenInflight.get(id) === p) accountTokenInflight.delete(id);
     });
     accountTokenInflight.set(id, p);
     return p;
   }
 
-  async function callGatewayApi(op, payload = {}) {
+  async function callGatewayApi(op, payload = {}, checkWrite) {
     const spec = resolveGatewayEndpoint(op, payload);
     if (!spec) {
       return { ok: false, status: 400, data: null, error: 'UNSUPPORTED_OP' };
@@ -176,12 +179,18 @@ export function createVestGatewayClient({ fetchImpl = (...args) => globalThis.fe
     }
 
     try {
+      const session = primaryBearer;
       const headers = {
         Authorization:
           spec.useAccountToken && payload?.accountId
             ? await getAccountToken(payload.accountId)
             : primaryBearer,
       };
+      if (checkWrite) {
+        const blocked = await checkWrite();
+        if (blocked) return blocked;
+      }
+      if (session !== primaryBearer) throw new Error('VEST_SESSION_CHANGED');
       const init = { method: spec.method, headers };
       if (spec.method !== 'GET' && payload?.body !== undefined) {
         headers['Content-Type'] = 'application/json';

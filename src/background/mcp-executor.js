@@ -26,7 +26,7 @@ function unwrapArray(resp, keys = ['items', 'results', 'data']) {
     if (Array.isArray(resp[k])) return resp[k];
     if (resp.data && Array.isArray(resp.data[k])) return resp.data[k];
   }
-  return [];
+  return Array.isArray(resp.data) ? resp.data : [];
 }
 
 export function resolveTickerPrice(tickerData, symbol) {
@@ -150,7 +150,8 @@ export function createMcpExecutor({
         if (symFilter) {
           trades = trades.filter((tr) => normalizeSymbol(tr?.symbol) === symFilter);
         }
-        return finish({ ok: true, data: { count: trades.length, trades: trades.slice(0, limit) } }, 'allowed');
+        trades = trades.slice(0, limit);
+        return finish({ ok: true, data: { count: trades.length, trades } }, 'allowed');
       }
 
       if (toolName === 'vest_get_tickers') {
@@ -247,29 +248,39 @@ export function createMcpExecutor({
       }
 
       // ---- WRITE / EXECUTION TOOLS ----
-      let resolvedNotionalUsd = Number(args.notionalUsd);
+      const orderType = String(args.orderType ?? 'market').toLowerCase();
+      if (toolName === 'vest_place_order' || toolName === 'vest_close_position') {
+        if (!['market', 'limit'].includes(orderType)) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Expected a market or limit order' }, 'error');
+        }
+        if (orderType === 'limit' && !(Number.isFinite(args.price) && args.price > 0)) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Positive limit price is required' }, 'error');
+        }
+        if ((toolName === 'vest_place_order' || args.qty !== undefined) && !(Number.isFinite(args.qty) && args.qty > 0)) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Positive qty is required' }, 'error');
+        }
+      }
+      let resolvedNotionalUsd = null;
       if (toolName === 'vest_place_order') {
         const symbol = normalizeSymbol(args.symbol);
         const side = normalizeSide(args.side);
-        const qty = Number(args.qty);
+        const qty = args.qty;
         if (!symbol) return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Valid symbol is required' }, 'error');
         if (!side) return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Valid side (long/short) is required' }, 'error');
-        if (!Number.isFinite(qty) || qty <= 0) {
-          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Positive qty is required' }, 'error');
+        // The gateway takes quantity, not the caller's USD estimate.
+        let refPrice = orderType === 'limit' ? args.price : NaN;
+        for (const op of ['get-ticker-latest', 'get-ticker-24hr']) {
+          if (Number.isFinite(refPrice) && refPrice > 0) break;
+          const ticker = await bridgeCall(op, { symbol }).catch(() => null);
+          if (ticker?.ok) refPrice = resolveTickerPrice(ticker.data, symbol);
         }
-        if (!(Number.isFinite(resolvedNotionalUsd) && resolvedNotionalUsd > 0)) {
-          let refPrice = Number(args.price);
-          if (!(Number.isFinite(refPrice) && refPrice > 0)) {
-            const latestRes = await bridgeCall('get-ticker-latest', { symbol }).catch(() => null);
-            if (latestRes?.ok) refPrice = resolveTickerPrice(latestRes.data, symbol);
-          }
-          if (!(Number.isFinite(refPrice) && refPrice > 0)) {
-            const tRes = await bridgeCall('get-ticker-24hr', { symbol }).catch(() => null);
-            if (tRes?.ok) refPrice = resolveTickerPrice(tRes.data, symbol);
-          }
-          if (Number.isFinite(refPrice) && refPrice > 0) {
-            resolvedNotionalUsd = qty * refPrice;
-          }
+        resolvedNotionalUsd = qty * refPrice;
+      }
+
+      if (toolName === 'vest_set_tp_sl') {
+        const prices = [args.stopPrice, args.takeProfitPrice].filter((price) => price !== undefined);
+        if ((!prices.length && args.autoBreakeven !== true) || prices.some((p) => !Number.isFinite(p) || p <= 0)) {
+          return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Provide positive trigger prices or autoBreakeven' }, 'error');
         }
       }
 
@@ -287,7 +298,7 @@ export function createMcpExecutor({
       if (guard.requireConfirmation) {
         const approved = await confirmWrite({
           toolName,
-          args,
+          args: toolName === 'vest_place_order' ? { ...args, notionalUsd: resolvedNotionalUsd } : args,
           locale: settings?.locale || 'en',
         });
         if (!approved) {
@@ -300,10 +311,27 @@ export function createMcpExecutor({
 
       const auditOkStatus = guard.requireConfirmation ? 'confirmed' : 'allowed';
 
+      // Confirmation, account-token acquisition and multi-step updates can outlive the request.
+      async function checkWrite() {
+        const latest = await getSettings();
+        const check = validateWriteGuardrails({ toolName, args, settings: latest, resolvedNotionalUsd, source });
+        if (!check.allowed) return { ok: false, code: check.code, error: check.reason };
+        if (check.requireConfirmation && !guard.requireConfirmation) {
+          return { ok: false, code: 'CONFIRMATION_REQUIRED', error: 'Confirmation settings changed. Retry the request.' };
+        }
+        if (meta.isActive && !meta.isActive()) {
+          return { ok: false, code: 'REQUEST_EXPIRED', error: 'Bridge request expired or disconnected.' };
+        }
+        return null;
+      }
+      async function write(op, payload) {
+        const blocked = await checkWrite();
+        return blocked || bridgeCall(op, payload, checkWrite);
+      }
+
       if (toolName === 'vest_place_order') {
         const symbol = normalizeSymbol(args.symbol);
         const side = normalizeSide(args.side);
-        const orderType = String(args.orderType || 'market').toLowerCase() === 'limit' ? 'limit' : 'market';
         const body = {
           symbol,
           side,
@@ -311,10 +339,11 @@ export function createMcpExecutor({
           quantity: String(args.qty),
           timeInForce: args.timeInForce || (orderType === 'market' ? 'IOC' : 'GTC'),
         };
-        if (Number(args.price) > 0) body.price = String(args.price);
+        if (orderType === 'limit') body.price = String(args.price);
         if (Number(args.leverage) > 0) body.leverage = String(args.leverage);
-        const res = await bridgeCall('positions-open', { accountId: args.accountId, body });
+        const res = await write('positions-open', { accountId: args.accountId, body });
         if (!res?.ok) {
+          if (res?.code) return finish(res, 'blocked');
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Order placement failed' }, 'error');
         }
         return finish({ ok: true, data: { notionalUsd: resolvedNotionalUsd, order: res.data } }, auditOkStatus);
@@ -325,8 +354,9 @@ export function createMcpExecutor({
         if (!orderId) return finish({ ok: false, code: 'INVALID_PARAMS', error: 'orderId is required' }, 'error');
         const body = { orderId };
         if (args.symbol) body.symbol = normalizeSymbol(args.symbol);
-        const res = await bridgeCall('positions-cancel-order', { accountId: args.accountId, body });
+        const res = await write('positions-cancel-order', { accountId: args.accountId, body });
         if (!res?.ok) {
+          if (res?.code) return finish(res, 'blocked');
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Cancel order failed' }, 'error');
         }
         return finish({ ok: true, data: res.data }, auditOkStatus);
@@ -338,8 +368,7 @@ export function createMcpExecutor({
         if (!positionId) {
           return finish({ ok: false, code: 'INVALID_PARAMS', error: 'positionId is required' }, 'error');
         }
-        const orderType = String(args.orderType || 'market').toLowerCase() === 'limit' ? 'limit' : 'market';
-        const isPartial = Number(args.qty) > 0;
+        const isPartial = args.qty !== undefined;
         const op = isPartial ? 'positions-reduce' : 'positions-close';
         const body = isPartial
           ? {
@@ -356,8 +385,9 @@ export function createMcpExecutor({
               orderType,
               ...(Number(args.price) > 0 ? { limitPrice: String(args.price) } : {}),
             };
-        const res = await bridgeCall(op, { accountId: args.accountId, body });
+        const res = await write(op, { accountId: args.accountId, body });
         if (!res?.ok) {
+          if (res?.code) return finish(res, 'blocked');
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Close position failed' }, 'error');
         }
         return finish({ ok: true, data: res.data }, auditOkStatus);
@@ -373,6 +403,9 @@ export function createMcpExecutor({
           const list = unwrapArray(posRes?.data, ['positions', 'items', 'results']);
           const pos = list.find((p) => String(p?.positionId ?? p?.id ?? '') === positionId);
           stopPrice = Number(pos?.openPrice ?? pos?.entryPrice ?? pos?.avgEntryPrice);
+          if (!posRes?.ok || !Number.isFinite(stopPrice) || stopPrice <= 0) {
+            return finish({ ok: false, code: 'BREAKEVEN_UNAVAILABLE', error: posRes?.error || 'Position entry price unavailable' }, 'error');
+          }
         }
 
         const results = {};
@@ -384,8 +417,9 @@ export function createMcpExecutor({
             triggerPrice: String(stopPrice),
             ...(args.stopLossId ? { stopLossId: String(args.stopLossId) } : {}),
           };
-          const slRes = await bridgeCall(op, { accountId: args.accountId, body: slBody });
+          const slRes = await write(op, { accountId: args.accountId, body: slBody });
           if (!slRes?.ok) {
+            if (slRes?.code) return finish(slRes, 'blocked');
             return finish({ ok: false, code: 'VEST_API_ERROR', error: slRes?.error || 'Set SL failed' }, 'error');
           }
           results.stopLoss = slRes.data;
@@ -397,8 +431,9 @@ export function createMcpExecutor({
             executionType: String(args.executionType || 'market').toLowerCase() === 'limit' ? 'limit' : 'market',
             triggerPrice: String(args.takeProfitPrice),
           };
-          const tpRes = await bridgeCall('take-profit-create', { accountId: args.accountId, body: tpBody });
+          const tpRes = await write('take-profit-create', { accountId: args.accountId, body: tpBody });
           if (!tpRes?.ok) {
+            if (tpRes?.code) return finish(tpRes, 'blocked');
             return finish({ ok: false, code: 'VEST_API_ERROR', error: tpRes?.error || 'Set TP failed' }, 'error');
           }
           results.takeProfit = tpRes.data;
@@ -427,8 +462,9 @@ export function createMcpExecutor({
         if (!symbol) {
           return finish({ ok: false, code: 'INVALID_PARAMS', error: 'symbol is required' }, 'error');
         }
-        const navRes = await bridgeCall('navigate-symbol', { symbol });
+        const navRes = await write('navigate-symbol', { symbol });
         if (!navRes?.ok) {
+          if (navRes?.code) return finish(navRes, 'blocked');
           return finish({ ok: false, code: 'NAVIGATE_FAILED', error: navRes?.error || 'Navigation failed' }, 'error');
         }
         return finish({ ok: true, data: { symbol, navigated: navRes.data } }, auditOkStatus);

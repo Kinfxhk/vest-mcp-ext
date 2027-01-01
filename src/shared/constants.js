@@ -23,6 +23,7 @@ export const STORAGE_KEYS = Object.freeze({
 export const MAX_AUDIT_ENTRIES = 50;
 
 export const MSG = Object.freeze({
+  GET_CONTENT_SETTINGS: 'vmb:get-content-settings',
   GET_STATE: 'vmb:get-state',
   SAVE_SETTINGS: 'vmb:save-settings',
   REGENERATE_TOKEN: 'vmb:regenerate-token',
