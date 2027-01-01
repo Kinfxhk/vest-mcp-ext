@@ -122,11 +122,9 @@ export function createVestGatewayClient({ fetchImpl = (...args) => globalThis.fe
     const trimmed = bearer.trim();
     if (!/^Bearer\s+\S+/i.test(trimmed)) return false;
 
-    const subAcct = extractJwtAccountId(decodeJwtPayload(trimmed));
-    if (subAcct) {
-      accountTokenCache.set(subAcct, { token: trimmed, expiresAt: Date.now() + ACCOUNT_TOKEN_TTL_MS });
-      return true;
-    }
+    // Page observations can arrive after rotation and carry no reliable session binding.
+    // Only a lookup started by this worker under the current primary may seed the cache.
+    if (extractJwtAccountId(decodeJwtPayload(trimmed))) return false;
     if (!isPrimaryVestPath(pathname)) return false;
     if (trimmed !== primaryBearer) {
       accountTokenCache.clear();

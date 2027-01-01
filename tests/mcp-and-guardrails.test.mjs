@@ -248,7 +248,8 @@ test('auth token validation, strict loopback WS URL enforcement, and audit redac
   const token = generateAuthToken();
   assert.equal(token.length, 64);
   assert.equal(verifyAuthToken(token, token), true);
-  assert.equal(verifyAuthToken(token, `${token.slice(0, 63)}0`), false);
+  const differentLastDigit = token.endsWith('0') ? '1' : '0';
+  assert.equal(verifyAuthToken(token, token.slice(0, -1) + differentLastDigit), false);
 
   const validUrl = buildLoopbackWsUrl({ port: 3847, token });
   assert.equal(isStrictLoopbackWsUrl(validUrl), true);
@@ -514,14 +515,37 @@ test('nested data arrays are available to history and count reflects the request
   assert.deepEqual(res.data, { trades: [{ id: 1 }], count: 1 });
 });
 
+test('delayed page account JWTs cannot seed or replace the worker session cache', async () => {
+  const calls = [];
+  const issued = generateAuthToken();
+  const client = createVestGatewayClient({ fetchImpl: async (url, { headers }) => {
+    calls.push(headers.Authorization);
+    return { ok: true, json: async () => url.endsWith('/account-token') ? { token: issued } : {} };
+  } });
+  const payload = Buffer.from(JSON.stringify({ accountId: 'a' })).toString('base64url');
+  const observeAccount = (path) => client.observeBearer(`Bearer test.${payload}.fixture`, path);
+  const read = () => client.callGatewayApi('get-opened-positions', { accountId: 'a' });
+  client.observeBearer('Bearer prior', '/v3/accounts');
+  client.observeBearer('Bearer current', '/v3/accounts');
+  observeAccount('/v3/positions/opened');
+  assert.equal((await read()).ok, true);
+  observeAccount('/v3/accounts');
+  assert.equal((await read()).ok, true);
+  assert.deepEqual(calls, ['Bearer current', `Bearer ${issued}`, `Bearer ${issued}`]);
+  client.clearSession();
+  assert.equal(observeAccount('/v3/accounts'), false);
+  assert.equal(client.hasSession(), false);
+});
+
 test('swapping the primary session drops cached and in-flight account tokens', async () => {
   let unblock;
   const wait = new Promise((resolve) => { unblock = resolve; });
+  const issued = new Map([1, 2, 3].map(id => [`Bearer session${id}`, generateAuthToken()]));
   const sent = [];
   const client = createVestGatewayClient({ fetchImpl: async (url, { headers }) => {
     if (url.endsWith('/account-token')) {
       if (headers.Authorization === 'Bearer session1') await wait;
-      return { ok: true, json: async () => ({ token: headers.Authorization + '-account' }) };
+      return { ok: true, json: async () => ({ token: issued.get(headers.Authorization) }) };
     }
     sent.push(headers.Authorization);
     return { ok: true, json: async () => ({}) };
@@ -536,5 +560,5 @@ test('swapping the primary session drops cached and in-flight account tokens', a
   await read();
   observe(3);
   await read();
-  assert.deepEqual(sent, ['Bearer session2-account', 'Bearer session3-account']);
+  assert.deepEqual(sent, [`Bearer ${issued.get('Bearer session2')}`, `Bearer ${issued.get('Bearer session3')}`]);
 });

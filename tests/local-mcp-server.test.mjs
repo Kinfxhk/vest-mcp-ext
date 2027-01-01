@@ -199,9 +199,9 @@ test('worker sync during backoff respects the retry delay, but a port change rec
 test('disconnect resolves only the owning socket’s requests with their original RPC IDs', async () => {
   const token = generateAuthToken();
   const server = createLocalMcpBridgeServer({ port: 0, token, requestTimeoutMs: 500 });
-  const { port } = await server.start();
+  const { host, port } = await server.start();
   const connect = async () => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/?token=${token}`);
+    const ws = new WebSocket(`ws://${host}:${port}/?token=${token}`);
     await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
     return ws;
   };
@@ -230,15 +230,15 @@ test('fragmented text is decoded once across UTF-8 boundaries, with a per-messag
     port: 0, token, maxPayloadBytes: 8,
     onClientMessage: (_, message) => received.push(message),
   });
-  const { port } = await server.start();
-  const socket = net.createConnection({ host: '127.0.0.1', port });
+  const { host, port } = await server.start();
+  const socket = net.createConnection({ host, port });
   const frame = (code, bytes) => Buffer.concat([Buffer.from([code, 128 + bytes.length, 0, 0, 0, 0]), bytes]);
   try {
     const result = await new Promise((resolve, reject) => {
       socket.setTimeout(2000, () => reject(new Error('Missing close frame')));
       socket.on('error', reject);
       socket.write([
-        `GET /?token=${token} HTTP/1.1`, 'Host: 127.0.0.1', 'Connection: Upgrade', 'Upgrade: websocket',
+        `GET /?token=${token} HTTP/1.1`, `Host: ${host}:${port}`, 'Connection: Upgrade', 'Upgrade: websocket',
         'Sec-WebSocket-Key: ' + crypto.randomBytes(16).toString('base64'), 'Sec-WebSocket-Version: 13', '', '',
       ].join('\r\n'));
       const text = Buffer.from('A繁中B');
