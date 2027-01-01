@@ -59,9 +59,7 @@ function renderToolList(containerId, tools, settings) {
     chk.type = 'checkbox';
     chk.checked = settings.permissions?.tools?.[tool.name] === true;
     chk.addEventListener('change', () => {
-      void savePatch((s) => {
-        s.permissions.tools[tool.name] = chk.checked;
-      });
+      void savePatch({ permissions: { tools: { [tool.name]: chk.checked } } });
     });
 
     label.append(info, chk);
@@ -197,13 +195,11 @@ function render(state) {
   renderAuditTable(auditLog, loc);
 }
 
-async function savePatch(mutator) {
+async function savePatch(patch) {
   if (!currentState) return;
-  const next = structuredClone(currentState.settings);
-  mutator(next);
-  const res = await chrome.runtime.sendMessage({ type: MSG.SAVE_SETTINGS, settings: next });
+  const res = await chrome.runtime.sendMessage({ type: MSG.SAVE_SETTINGS, patch });
   if (res?.ok) {
-    showSaved(next.locale || 'en');
+    showSaved(res.settings.locale || 'en');
     await refresh();
   }
 }
@@ -236,9 +232,7 @@ for (const pill of document.querySelectorAll('.tab-pill')) {
 }
 
 el('btn-locale').addEventListener('click', () => {
-  void savePatch((s) => {
-    s.locale = s.locale === 'zh_TW' ? 'en' : 'zh_TW';
-  });
+  void savePatch({ locale: currentState?.settings.locale === 'zh_TW' ? 'en' : 'zh_TW' });
 });
 
 el('btn-kill-switch').addEventListener('click', async () => {
@@ -247,21 +241,15 @@ el('btn-kill-switch').addEventListener('click', async () => {
 });
 
 el('opt-local-bridge').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.mcp.localBridgeEnabled = e.target.checked;
-  });
+  void savePatch({ mcp: { localBridgeEnabled: e.target.checked } });
 });
 
 el('opt-port').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.mcp.port = Number(e.target.value);
-  });
+  void savePatch({ mcp: { port: Number(e.target.value) } });
 });
 
 el('opt-webmcp').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.mcp.webMcpEnabled = e.target.checked;
-  });
+  void savePatch({ mcp: { webMcpEnabled: e.target.checked } });
 });
 
 el('btn-copy-token').addEventListener('click', async () => {
@@ -288,51 +276,35 @@ el('btn-copy-snippet').addEventListener('click', async () => {
 });
 
 el('opt-read-master').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.permissions.readEnabled = e.target.checked;
-  });
+  void savePatch({ permissions: { readEnabled: e.target.checked } });
 });
 
 el('opt-write-master').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.permissions.writeEnabled = e.target.checked;
-  });
+  void savePatch({ permissions: { writeEnabled: e.target.checked } });
 });
 
 el('opt-max-notional').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.safety.maxOrderNotionalUsd = Number(e.target.value);
-  });
+  void savePatch({ safety: { maxOrderNotionalUsd: Number(e.target.value) } });
 });
 
 el('opt-max-leverage').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.safety.maxLeverage = Number(e.target.value);
-  });
+  void savePatch({ safety: { maxLeverage: Number(e.target.value) } });
 });
 
 el('opt-require-confirm').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.safety.requireConfirmation = e.target.checked;
-  });
+  void savePatch({ safety: { requireConfirmation: e.target.checked } });
 });
 
 el('opt-keepawake').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.keepAwake.enabled = e.target.checked;
-  });
+  void savePatch({ keepAwake: { enabled: e.target.checked } });
 });
 
 el('opt-promo-enabled').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.promoHelper.enabled = e.target.checked;
-  });
+  void savePatch({ promoHelper: { enabled: e.target.checked } });
 });
 
 el('opt-promo-autofill').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.promoHelper.autoFillEmpty = e.target.checked;
-  });
+  void savePatch({ promoHelper: { autoFillEmpty: e.target.checked } });
 });
 
 el('btn-clear-audit').addEventListener('click', async () => {

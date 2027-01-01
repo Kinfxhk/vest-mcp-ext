@@ -5,15 +5,16 @@ import readline from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { EXTENSION_VERSION, MCP_PROTOCOL_VERSION } from '../src/shared/constants.js';
 import { JSONRPC_ERRORS, makeJsonRpcError, makeJsonRpcResult } from '../src/shared/mcp-protocol.js';
+import { TOOL_BY_NAME } from '../src/shared/tools.js';
 import { createLoopbackWsServer } from './ws-server.js';
 
 export function createLocalMcpBridgeServer({
   port = Number(process.env.VEST_MCP_PORT || 3847),
   token = process.env.VEST_MCP_TOKEN || '',
-  requestTimeoutMs = 30_000,
+  requestTimeoutMs,
 } = {}) {
   let reqSeq = 0;
-  const pending = new Map(); // requestId -> { resolve, timer }
+  const pending = new Map(); // requestId -> { client, rpcId, resolve, timer }
 
   const wsServer = createLoopbackWsServer({
     port,
@@ -31,20 +32,18 @@ export function createLocalMcpBridgeServer({
       }
       if (msg?.type === 'mcp_response' && msg.requestId && pending.has(msg.requestId)) {
         const entry = pending.get(msg.requestId);
+        if (entry.client !== client) return;
         clearTimeout(entry.timer);
         pending.delete(msg.requestId);
         entry.resolve(msg.payload);
       }
     },
-    onClientClose() {
-      if (wsServer.getClientCount() === 0) {
-        for (const [id, entry] of pending.entries()) {
-          clearTimeout(entry.timer);
-          pending.delete(id);
-          entry.resolve(
-            makeJsonRpcError(null, JSONRPC_ERRORS.INTERNAL_ERROR, 'Vest Chrome tab disconnected'),
-          );
-        }
+    onClientClose(client) {
+      for (const [id, entry] of pending) {
+        if (entry.client !== client) continue;
+        clearTimeout(entry.timer);
+        pending.delete(id);
+        entry.resolve(makeJsonRpcError(entry.rpcId, JSONRPC_ERRORS.INTERNAL_ERROR, 'Vest Chrome tab disconnected'));
       }
     },
   });
@@ -59,6 +58,10 @@ export function createLocalMcpBridgeServer({
       );
     }
 
+    // Writes may need a 60-second confirmation plus ticker and account-token lookups.
+    const isWrite = rpcMessage.method === 'tools/call' && TOOL_BY_NAME[rpcMessage.params?.name]?.category === 'write';
+    const timeoutMs = requestTimeoutMs ?? (isWrite ? 120_000 : 30_000);
+    const expiresAt = Date.now() + timeoutMs;
     const requestId = `srv-${Date.now()}-${++reqSeq}`;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -66,12 +69,13 @@ export function createLocalMcpBridgeServer({
         resolve(
           makeJsonRpcError(rpcMessage.id ?? null, JSONRPC_ERRORS.INTERNAL_ERROR, 'Extension bridge timed out'),
         );
-      }, requestTimeoutMs);
+      }, timeoutMs);
 
-      pending.set(requestId, { resolve, timer });
+      pending.set(requestId, { client, rpcId: rpcMessage.id, resolve, timer });
       client.send({
         type: 'mcp_request',
         requestId,
+        expiresAt,
         payload: rpcMessage,
       });
     });
@@ -82,6 +86,15 @@ export function createLocalMcpBridgeServer({
       return makeJsonRpcError(message?.id ?? null, JSONRPC_ERRORS.INVALID_REQUEST, 'Invalid JSON-RPC 2.0 request');
     }
 
+    if (message.method === 'notifications/cancelled' && message.params?.requestId !== undefined) {
+      for (const [requestId, entry] of pending) {
+        if (entry.rpcId !== message.params.requestId) continue;
+        clearTimeout(entry.timer);
+        pending.delete(requestId);
+        entry.client.send({ type: 'mcp_cancel', requestId });
+        entry.resolve(null);
+      }
+    }
     if (message.method === 'notifications/initialized' || message.method === 'notifications/cancelled') {
       return message.id === undefined ? null : makeJsonRpcResult(message.id, {});
     }
@@ -163,6 +176,7 @@ if (isDirectRun) {
     await server.stop();
     process.exit(0);
   };
+  rl.on('close', shutdown);
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }

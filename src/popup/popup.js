@@ -111,11 +111,9 @@ function render(state) {
   }
 }
 
-async function savePatch(mutator) {
+async function savePatch(patch) {
   if (!currentState) return;
-  const next = structuredClone(currentState.settings);
-  mutator(next);
-  const res = await chrome.runtime.sendMessage({ type: MSG.SAVE_SETTINGS, settings: next });
+  const res = await chrome.runtime.sendMessage({ type: MSG.SAVE_SETTINGS, patch });
   if (res?.ok) {
     await refresh();
   }
@@ -132,9 +130,7 @@ el('btn-open-options').addEventListener('click', () => chrome.runtime.openOption
 el('btn-footer-options').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
 el('btn-locale').addEventListener('click', () => {
-  void savePatch((s) => {
-    s.locale = s.locale === 'zh_TW' ? 'en' : 'zh_TW';
-  });
+  void savePatch({ locale: currentState?.settings.locale === 'zh_TW' ? 'en' : 'zh_TW' });
 });
 
 el('btn-kill-switch').addEventListener('click', async () => {
@@ -143,27 +139,19 @@ el('btn-kill-switch').addEventListener('click', async () => {
 });
 
 el('chk-read').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.permissions.readEnabled = e.target.checked;
-  });
+  void savePatch({ permissions: { readEnabled: e.target.checked } });
 });
 
 el('chk-write').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.permissions.writeEnabled = e.target.checked;
-  });
+  void savePatch({ permissions: { writeEnabled: e.target.checked } });
 });
 
 el('chk-keepawake').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.keepAwake.enabled = e.target.checked;
-  });
+  void savePatch({ keepAwake: { enabled: e.target.checked } });
 });
 
 el('chk-localmcp').addEventListener('change', (e) => {
-  void savePatch((s) => {
-    s.mcp.localBridgeEnabled = e.target.checked;
-  });
+  void savePatch({ mcp: { localBridgeEnabled: e.target.checked } });
 });
 
 void refresh();

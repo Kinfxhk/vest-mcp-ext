@@ -22,7 +22,18 @@ import { createLocalWsBridge } from './ws-bridge.js';
 const VEST_TAB_PATTERN = `${VEST_APP_ORIGIN}/*`;
 const CONFIRM_TIMEOUT_MS = 60_000;
 
-// Cached settings in memory (synchronized on startup, save, alarm, and messages)
+// Keep read-modify-write operations in arrival order across tabs and extension pages.
+function createQueue() {
+  let tail = Promise.resolve();
+  return (task) => {
+    const result = tail.then(task);
+    tail = result.catch(() => {});
+    return result;
+  };
+}
+
+const withSettings = createQueue();
+const withAuditLog = createQueue();
 let cachedSettings = null;
 
 // Ephemeral in-memory Vest Gateway API client (session Bearer tokens live ONLY in SW RAM)
@@ -123,9 +134,7 @@ async function setAuditLog(entries) {
 
 async function recordAuditEntry(entry) {
   if (!entry || typeof entry !== 'object') return;
-  const prev = await getAuditLog();
-  const updated = appendAuditEntry(prev, entry);
-  await setAuditLog(updated);
+  await withAuditLog(async () => setAuditLog(appendAuditEntry(await getAuditLog(), entry)));
 }
 
 async function getActiveVestTab() {
@@ -133,7 +142,7 @@ async function getActiveVestTab() {
   return tabs.find((t) => t.active) || tabs[0] || null;
 }
 
-async function navigateVestSymbol(symbol) {
+async function navigateVestSymbol(symbol, checkWrite) {
   const sym = typeof symbol === 'string' ? symbol.trim().toUpperCase() : '';
   if (!sym || !/^[A-Z0-9._-]{1,32}$/.test(sym)) {
     return { ok: false, status: 400, data: null, error: 'INVALID_SYMBOL' };
@@ -145,6 +154,8 @@ async function navigateVestSymbol(symbol) {
   const nextPath = `/trade/${encodeURIComponent(sym)}`;
   const nextUrl = `${VEST_APP_ORIGIN}${nextPath}`;
   try {
+    const blocked = await checkWrite?.();
+    if (blocked) return blocked;
     await chrome.tabs.update(tab.id, { url: nextUrl });
     return { ok: true, status: 200, data: { navigatedTo: nextPath, tabId: tab.id }, error: null };
   } catch (err) {
@@ -168,21 +179,25 @@ async function getWorkspaceSnapshot() {
   };
 }
 
-async function swBridgeCall(op, payload = {}) {
+async function swBridgeCall(op, payload = {}, checkWrite) {
   if (isPublicMarketOp(op)) {
     return fetchPublicMarketApi(op, payload);
   }
   if (op === 'navigate-symbol') {
-    return navigateVestSymbol(payload?.symbol);
+    return navigateVestSymbol(payload?.symbol, checkWrite);
   }
-  return gatewayClient.callGatewayApi(op, payload);
+  return gatewayClient.callGatewayApi(op, payload, checkWrite);
 }
 
-async function getFreshSettings() {
-  if (!cachedSettings) {
-    cachedSettings = await loadSettingsFromStorage();
-  }
-  return cachedSettings;
+function getFreshSettings() {
+  return withSettings(async () => {
+    if (!cachedSettings) cachedSettings = await loadSettingsFromStorage();
+    return cachedSettings;
+  });
+}
+
+function contentSettings({ locale, keepAwake, promoHelper }) {
+  return { locale, keepAwake, promoHelper };
 }
 
 const executor = createMcpExecutor({
@@ -226,7 +241,7 @@ async function broadcastSettings(settings) {
     await Promise.all(
       tabs.map((tab) => {
         if (typeof tab.id !== 'number') return Promise.resolve();
-        return chrome.tabs.sendMessage(tab.id, { type: MSG.SETTINGS_UPDATED, settings }).catch(() => {});
+        return chrome.tabs.sendMessage(tab.id, { type: MSG.SETTINGS_UPDATED, settings: contentSettings(settings) }).catch(() => {});
       }),
     );
   } catch {
@@ -251,22 +266,48 @@ async function ensureAlarms(settings) {
   }
 }
 
-async function syncServiceWorkerRuntime(settings) {
-  cachedSettings = settings || (await loadSettingsFromStorage());
-  await ensureAlarms(cachedSettings);
-  wsBridge.sync();
-  return cachedSettings;
+function updateSettings(change) {
+  return withSettings(async () => {
+    const current = cachedSettings || await loadSettingsFromStorage();
+    const saved = await saveSettingsToStorage(change(current));
+    cachedSettings = saved;
+    wsBridge.sync();
+    if (saved.keepAwake.enabled !== current.keepAwake.enabled ||
+        saved.mcp.localBridgeEnabled !== current.mcp.localBridgeEnabled) {
+      await ensureAlarms(saved);
+    }
+    if (saved.keepAwake.enabled !== current.keepAwake.enabled) {
+      await applyKeepAwakeToVestTabs(saved.keepAwake.enabled);
+    }
+    if (saved.keepAwake.enabled !== current.keepAwake.enabled || saved.locale !== current.locale ||
+        saved.promoHelper.enabled !== current.promoHelper.enabled ||
+        saved.promoHelper.autoFillEmpty !== current.promoHelper.autoFillEmpty) {
+      await broadcastSettings(saved);
+    }
+    return saved;
+  });
+}
+
+function applyPatch(current, patch) {
+  return {
+    locale: patch.locale ?? current.locale,
+    keepAwake: { ...current.keepAwake, ...patch.keepAwake },
+    promoHelper: { ...current.promoHelper, ...patch.promoHelper },
+    mcp: { ...current.mcp, ...patch.mcp, token: current.mcp.token },
+    safety: { ...current.safety, ...patch.safety, killSwitch: current.safety.killSwitch },
+    permissions: {
+      ...current.permissions, ...patch.permissions,
+      tools: { ...current.permissions.tools, ...patch.permissions?.tools },
+    },
+  };
 }
 
 async function buildExtensionState() {
   const [settings, auditLog, vestTabs] = await Promise.all([
-    loadSettingsFromStorage(),
-    getAuditLog(),
+    getFreshSettings(),
+    withAuditLog(getAuditLog),
     chrome.tabs.query({ url: VEST_TAB_PATTERN }).catch(() => []),
   ]);
-  cachedSettings = settings;
-  wsBridge.sync();
-
   // Clean stale tab status entries
   const openIds = new Set(vestTabs.map((t) => t.id));
   for (const id of tabStatuses.keys()) {
@@ -301,20 +342,23 @@ async function buildExtensionState() {
 }
 
 // Initialize WS bridge and alarms immediately when service worker wakes
-void syncServiceWorkerRuntime();
+void getFreshSettings().then((settings) => {
+  wsBridge.sync();
+  return ensureAlarms(settings);
+});
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const settings = await syncServiceWorkerRuntime();
+  const settings = await getFreshSettings();
   await applyKeepAwakeToVestTabs(settings.keepAwake.enabled);
 });
 
 chrome.runtime.onStartup.addListener(async () => {
-  const settings = await syncServiceWorkerRuntime();
+  const settings = await getFreshSettings();
   await applyKeepAwakeToVestTabs(settings.keepAwake.enabled);
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  const settings = await syncServiceWorkerRuntime();
+  const settings = await getFreshSettings();
   if (alarm?.name === ALARM_NAMES.KEEP_AWAKE_SWEEP && settings.keepAwake.enabled) {
     await applyKeepAwakeToVestTabs(true);
   }
@@ -326,7 +370,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status !== 'complete') return;
   if (!tab?.url || !tab.url.startsWith(VEST_APP_ORIGIN)) return;
-  const settings = await syncServiceWorkerRuntime();
+  const settings = await getFreshSettings();
   if (settings.keepAwake.enabled) {
     await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
   }
@@ -351,6 +395,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   (async () => {
     switch (msg.type) {
+      case MSG.GET_CONTENT_SETTINGS: {
+        sendResponse({ ok: true, settings: contentSettings(await getFreshSettings()) });
+        return;
+      }
+
       case MSG.GET_STATE: {
         const state = await buildExtensionState();
         sendResponse({ ok: true, state });
@@ -358,35 +407,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.SAVE_SETTINGS: {
-        const saved = await saveSettingsToStorage(msg.settings);
-        await syncServiceWorkerRuntime(saved);
-        await applyKeepAwakeToVestTabs(saved.keepAwake.enabled);
-        await broadcastSettings(saved);
+        if (!msg.patch || typeof msg.patch !== 'object') {
+          sendResponse({ ok: false, error: 'INVALID_SETTINGS_PATCH' });
+          return;
+        }
+        const saved = await updateSettings((current) => applyPatch(current, msg.patch));
         sendResponse({ ok: true, settings: saved });
         return;
       }
 
       case MSG.REGENERATE_TOKEN: {
-        const current = await loadSettingsFromStorage();
-        const next = await saveSettingsToStorage({
+        const next = await updateSettings((current) => ({
           ...current,
           mcp: { ...current.mcp, token: generateAuthToken() },
-        });
-        await syncServiceWorkerRuntime(next);
-        await broadcastSettings(next);
+        }));
         sendResponse({ ok: true, settings: next });
         return;
       }
 
       case MSG.TOGGLE_KILL_SWITCH: {
-        const current = await loadSettingsFromStorage();
-        const nextVal = typeof msg.active === 'boolean' ? msg.active : !current.safety.killSwitch;
-        const next = await saveSettingsToStorage({
+        const next = await updateSettings((current) => ({
           ...current,
-          safety: { ...current.safety, killSwitch: nextVal },
-        });
-        await syncServiceWorkerRuntime(next);
-        await broadcastSettings(next);
+          safety: {
+            ...current.safety,
+            killSwitch: typeof msg.active === 'boolean' ? msg.active : !current.safety.killSwitch,
+          },
+        }));
         sendResponse({ ok: true, settings: next });
         return;
       }
@@ -403,7 +449,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       case MSG.CLEAR_AUDIT_LOG: {
-        await setAuditLog([]);
+        await withAuditLog(() => setAuditLog([]));
         sendResponse({ ok: true });
         return;
       }
@@ -414,7 +460,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return;
         }
         gatewayClient.observeBearer(msg.bearer, msg.pathname);
-        await syncServiceWorkerRuntime();
         sendResponse({ ok: true, hasSession: gatewayClient.hasSession() });
         return;
       }
@@ -453,7 +498,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case MSG.HEARTBEAT: {
         const tabId = sender?.tab?.id;
         if (typeof tabId === 'number') {
-          const settings = await syncServiceWorkerRuntime();
+          const settings = await getFreshSettings();
           if (settings.keepAwake.enabled) {
             await chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
           }

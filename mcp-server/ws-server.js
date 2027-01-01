@@ -61,19 +61,18 @@ function createFrameDecoder(onFrame, { maxPayloadBytes = MAX_WS_PAYLOAD_BYTES, o
   let buffer = Buffer.alloc(0);
   let closed = false;
 
+  let fragments = [];
+  let fragmentBytes = 0;
+  let fragmentOpcode = null;
+
   return function push(chunk) {
     if (closed) return;
-    if (buffer.length + chunk.length > maxPayloadBytes + 16) {
-      closed = true;
-      buffer = Buffer.alloc(0);
-      onOversize();
-      return;
-    }
     buffer = Buffer.concat([buffer, chunk]);
     while (buffer.length >= 2) {
       const byte0 = buffer[0];
       const byte1 = buffer[1];
       const opcode = byte0 & 0x0f;
+      const fin = (byte0 & 0x80) !== 0;
       const masked = (byte1 & 0x80) !== 0;
       let payloadLen = byte1 & 0x7f;
       let offset = 2;
@@ -95,7 +94,7 @@ function createFrameDecoder(onFrame, { maxPayloadBytes = MAX_WS_PAYLOAD_BYTES, o
         offset = 10;
       }
 
-      if (payloadLen > maxPayloadBytes) {
+      if (payloadLen + (opcode === 0 ? fragmentBytes : 0) > maxPayloadBytes) {
         closed = true;
         buffer = Buffer.alloc(0);
         onOversize();
@@ -117,7 +116,34 @@ function createFrameDecoder(onFrame, { maxPayloadBytes = MAX_WS_PAYLOAD_BYTES, o
       }
 
       buffer = buffer.subarray(totalLen);
-      onFrame({ opcode, payload });
+      // TCP chunks can contain several messages. Control frames may interrupt a fragmented message.
+      if (opcode === 0x8) {
+        closed = true;
+        onFrame({ opcode, payload });
+        return;
+      }
+      if (opcode >= 0x8) {
+        onFrame({ opcode, payload });
+        continue;
+      }
+      if ((opcode === 0) !== (fragmentOpcode !== null)) {
+        closed = true;
+        onFrame({ opcode: 0x8, code: 1002 });
+        return;
+      }
+      if (fin && opcode !== 0) {
+        onFrame({ opcode, payload });
+        continue;
+      }
+      if (opcode !== 0) fragmentOpcode = opcode;
+      if (payload.length) fragments.push(payload);
+      fragmentBytes += payload.length;
+      if (fin) {
+        onFrame({ opcode: fragmentOpcode, payload: Buffer.concat(fragments, fragmentBytes) });
+        fragments = [];
+        fragmentBytes = 0;
+        fragmentOpcode = null;
+      }
     }
   };
 }
@@ -141,7 +167,7 @@ export function createLoopbackWsServer({
     res.end('Upgrade Required');
   });
 
-  server.on('upgrade', (req, socket) => {
+  server.on('upgrade', (req, socket, head) => {
     try {
       // Strict Origin check: reject all http(s) web origins with 403 Forbidden
       if (!isAllowedWsOrigin(req.headers.origin)) {
@@ -197,9 +223,9 @@ export function createLoopbackWsServer({
       onClientConnect(client);
 
       const decode = createFrameDecoder(
-        ({ opcode, payload }) => {
+        ({ opcode, payload, code }) => {
           if (opcode === 0x8) {
-            client.close();
+            client.close(code);
             return;
           }
           if (opcode === 0x9) {
@@ -220,6 +246,7 @@ export function createLoopbackWsServer({
       );
 
       socket.on('data', decode);
+      socket.on('end', () => socket.end());
       socket.on('close', () => {
         if (clients.delete(client)) {
           onClientClose(client);
@@ -230,6 +257,7 @@ export function createLoopbackWsServer({
           onClientClose(client);
         }
       });
+      if (head.length) decode(head);
     } catch {
       socket.destroy();
     }
@@ -247,8 +275,11 @@ export function createLoopbackWsServer({
       });
     },
     stop() {
-      for (const c of clients) c.close();
-      clients.clear();
+      for (const c of clients) {
+        clients.delete(c);
+        onClientClose(c);
+        c.close();
+      }
       return new Promise((resolve) => server.close(() => resolve()));
     },
     getClientCount() {

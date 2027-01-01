@@ -2,7 +2,6 @@
 // Manages Anti-Tab-Sleep Wake Lock, optional KINFX promo pill, and tab metadata reporting.
 // All MCP execution, WebSocket bridging, and Vest API requests run strictly in service-worker.js.
 import { MSG } from '../shared/constants.js';
-import { loadSettingsFromStorage } from '../shared/settings.js';
 import { createKeepAwake } from './keep-awake.js';
 import { createPromoHelper } from './promo-helper.js';
 
@@ -17,7 +16,9 @@ export async function bootstrapVestMcpContent() {
   if (window.__VMB_CONTENT_STARTED__) return;
   window.__VMB_CONTENT_STARTED__ = true;
 
-  let settings = await loadSettingsFromStorage();
+  const response = await chrome.runtime.sendMessage({ type: MSG.GET_CONTENT_SETTINGS });
+  if (!response?.ok) return;
+  let settings = response.settings;
   const keepAwake = createKeepAwake();
   const promoHelper = createPromoHelper({ getSettings: () => settings });
 
