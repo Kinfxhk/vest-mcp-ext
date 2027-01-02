@@ -17,7 +17,6 @@ test('manifest.json and _locales comply with Chrome Web Store hard limits and mi
   assert.deepEqual(manifest.host_permissions, [
     'https://next.vestmarkets.com/*',
     'https://api-gateway.hz.vestmarkets.com/*',
-    'https://server-prod.hz.vestmarkets.com/*',
   ]);
 
   // MAIN-world passive auth observer declared directly in content_scripts at document_start

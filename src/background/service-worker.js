@@ -2,7 +2,7 @@
 // SECURITY ARCHITECTURE:
 // - Runs ALL MCP JSON-RPC routing, permission checks, safety guardrails, confirmation popups,
 //   authenticated Vest v3 API calls (api-gateway.hz.vestmarkets.com), public /v2 market data
-//   (server-prod.hz.vestmarkets.com), and localhost WebSocket bridging strictly in SW context.
+//   (api-gateway and ws.hz.vestmarkets.com), and localhost WebSocket bridging strictly in SW context.
 // - Native MV3 Service Worker WebSocket (Chrome 116+) sends Origin: chrome-extension://<32-char-id>,
 //   satisfying the local MCP server's strict Origin allowlist.
 // - Page scripts have ZERO command surface and can NEVER trigger API calls or bypass guardrails.
@@ -168,7 +168,7 @@ async function getWorkspaceSnapshot() {
   const status = activeTab && tabStatuses.has(activeTab.id) ? tabStatuses.get(activeTab.id) : null;
   const url = activeTab?.url || status?.url || '';
   const title = activeTab?.title || status?.title || '';
-  const symbol = status?.symbol || detectSymbolFromTab(url, title);
+  const symbol = detectSymbolFromTab(url, title) || status?.symbol || '';
   return {
     url,
     title,
@@ -331,7 +331,7 @@ async function buildExtensionState() {
           url: activeTab.url || '',
           title: activeTab.title || '',
           autoDiscardable: activeTab.autoDiscardable,
-          symbol: activeStatus?.symbol || detectSymbolFromTab(activeTab.url, activeTab.title),
+          symbol: detectSymbolFromTab(activeTab.url, activeTab.title) || activeStatus?.symbol || '',
           hasSession,
           keepAwakeRunning: activeStatus?.keepAwakeRunning === true,
           wsStatus,

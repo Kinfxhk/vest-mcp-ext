@@ -162,7 +162,8 @@ export function createMcpExecutor({
         }
         let tickers = unwrapArray(res.data, ['tickers', 'items', 'results']);
         if (symFilter) {
-          tickers = tickers.filter((tk) => normalizeSymbol(tk?.symbol) === symFilter);
+          const wanted = normalizeSymbol(res.symbol) || symFilter;
+          tickers = tickers.filter((tk) => normalizeSymbol(tk?.symbol) === wanted);
         }
         return finish({ ok: true, data: { count: tickers.length, tickers } }, 'allowed');
       }
@@ -175,7 +176,7 @@ export function createMcpExecutor({
         if (!res?.ok) {
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Failed to fetch orderbook' }, 'error');
         }
-        return finish({ ok: true, data: { symbol, orderbook: res.data } }, 'allowed');
+        return finish({ ok: true, data: { symbol: res.symbol || symbol, orderbook: res.data } }, 'allowed');
       }
 
       if (toolName === 'vest_get_klines') {
@@ -192,8 +193,13 @@ export function createMcpExecutor({
           : Array.isArray(res.data?.data)
             ? res.data.data
             : null;
-        const klines = rawCandles ? rawCandles.slice(0, limit) : res.data;
-        return finish({ ok: true, data: { symbol, interval, count: Array.isArray(klines) ? klines.length : 0, klines } }, 'allowed');
+        // Vest ignores `limit` and returns a fixed window, so keep the newest candles explicitly.
+        const klines = rawCandles
+          ? (rawCandles.every((c) => Array.isArray(c) && Number.isFinite(Number(c[0])))
+              ? [...rawCandles].sort((a, b) => Number(b[0]) - Number(a[0]))
+              : rawCandles).slice(0, limit)
+          : res.data;
+        return finish({ ok: true, data: { symbol: res.symbol || symbol, interval, count: Array.isArray(klines) ? klines.length : 0, klines } }, 'allowed');
       }
 
       if (toolName === 'vest_get_funding_rates') {
@@ -203,7 +209,8 @@ export function createMcpExecutor({
           return finish({ ok: false, code: 'VEST_API_ERROR', error: res?.error || 'Failed to fetch funding rates' }, 'error');
         }
         const tickers = unwrapArray(res.data, ['tickers', 'items', 'results']);
-        const matched = tickers.filter((tk) => !symFilter || normalizeSymbol(tk?.symbol) === symFilter);
+        const wanted = normalizeSymbol(res.symbol) || symFilter;
+        const matched = tickers.filter((tk) => !wanted || normalizeSymbol(tk?.symbol) === wanted);
         const rates = [];
         const unavailable = [];
         for (const tk of matched) {
@@ -268,12 +275,20 @@ export function createMcpExecutor({
         if (!symbol) return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Valid symbol is required' }, 'error');
         if (!side) return finish({ ok: false, code: 'INVALID_PARAMS', error: 'Valid side (long/short) is required' }, 'error');
         // The gateway takes quantity, not the caller's USD estimate.
-        let refPrice = orderType === 'limit' ? args.price : NaN;
-        for (const op of ['get-ticker-latest', 'get-ticker-24hr']) {
-          if (Number.isFinite(refPrice) && refPrice > 0) break;
-          const ticker = await bridgeCall(op, { symbol }).catch(() => null);
-          if (ticker?.ok) refPrice = resolveTickerPrice(ticker.data, symbol);
+        // A short limit below the market fills near the live price, so the limit alone understates it.
+        const needsLivePrice = orderType === 'market' || side === 'short';
+        let livePrice = NaN;
+        if (needsLivePrice) {
+          for (const op of ['get-ticker-latest', 'get-ticker-24hr']) {
+            if (Number.isFinite(livePrice) && livePrice > 0) break;
+            const ticker = await bridgeCall(op, { symbol }).catch(() => null);
+            if (ticker?.ok && ticker.symbol && normalizeSymbol(ticker.symbol) !== symbol) {
+              return finish({ ok: false, code: 'INVALID_PARAMS', error: `Use the Vest API symbol "${ticker.symbol}" instead of "${symbol}".` }, 'error');
+            }
+            if (ticker?.ok) livePrice = resolveTickerPrice(ticker.data, symbol);
+          }
         }
+        const refPrice = orderType === 'market' ? livePrice : needsLivePrice ? Math.max(args.price, livePrice) : args.price;
         resolvedNotionalUsd = qty * refPrice;
       }
 
@@ -377,13 +392,13 @@ export function createMcpExecutor({
               orderType,
               quantity: String(args.qty),
               reduceOnly: true,
-              ...(Number(args.price) > 0 ? { price: String(args.price) } : {}),
+              ...(orderType === 'limit' ? { price: String(args.price) } : {}),
             }
           : {
               positionId,
               ...(symbol ? { symbol } : {}),
               orderType,
-              ...(Number(args.price) > 0 ? { limitPrice: String(args.price) } : {}),
+              ...(orderType === 'limit' ? { limitPrice: String(args.price) } : {}),
             };
         const res = await write(op, { accountId: args.accountId, body });
         if (!res?.ok) {
@@ -433,6 +448,16 @@ export function createMcpExecutor({
           };
           const tpRes = await write('take-profit-create', { accountId: args.accountId, body: tpBody });
           if (!tpRes?.ok) {
+            if ('stopLoss' in results) {
+              // The stop is already live; hiding that invites a duplicate retry.
+              const reason = tpRes?.error || 'Set TP failed';
+              return finish({
+                ok: false,
+                code: tpRes?.code || 'PARTIAL_TP_SL',
+                error: `Stop-Loss was set, but Take-Profit failed: ${reason}`,
+                data: results,
+              }, 'error');
+            }
             if (tpRes?.code) return finish(tpRes, 'blocked');
             return finish({ ok: false, code: 'VEST_API_ERROR', error: tpRes?.error || 'Set TP failed' }, 'error');
           }

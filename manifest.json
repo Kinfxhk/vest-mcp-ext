@@ -18,8 +18,7 @@
   ],
   "host_permissions": [
     "https://next.vestmarkets.com/*",
-    "https://api-gateway.hz.vestmarkets.com/*",
-    "https://server-prod.hz.vestmarkets.com/*"
+    "https://api-gateway.hz.vestmarkets.com/*"
   ],
   "background": {
     "service_worker": "src/background/service-worker.js",

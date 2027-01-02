@@ -105,6 +105,7 @@ export function createMcpRouter({
                   ok: false,
                   code: res?.code || 'TOOL_ERROR',
                   error: res?.error || 'Tool execution failed',
+                  ...(res?.data ? { data: res.data } : {}),
                 }),
               },
             ],
