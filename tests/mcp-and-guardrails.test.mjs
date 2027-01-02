@@ -273,24 +273,24 @@ test('auth token validation, strict loopback WS URL enforcement, and audit redac
   assert.equal(entry.toolName, 'vest_get_positions');
 });
 
-test('public /v2 market API URLs, closePrice/markPrice notional resolution, funding honesty, workspace switch & close_position validation', async () => {
+test('public market API URLs, closePrice/markPrice notional resolution, funding honesty, workspace switch & close_position validation', async () => {
   assert.equal(isPublicMarketOp('get-orderbook'), true);
   assert.equal(isPublicMarketOp('positions-open'), false);
   assert.equal(
     resolvePublicMarketUrl('get-orderbook', { symbol: 'BTC-PERP', limit: 20 }),
-    'https://server-prod.hz.vestmarkets.com/v2/depth?symbol=BTC-PERP&limit=20',
+    'wss://ws.hz.vestmarkets.com/ws?version=1.0',
   );
   assert.equal(
     resolvePublicMarketUrl('get-klines', { symbol: 'BTC-PERP', interval: '1h', limit: 50 }),
-    'https://server-prod.hz.vestmarkets.com/v2/klines?symbol=BTC-PERP&interval=1h&limit=50',
+    'https://api-gateway.hz.vestmarkets.com/v2/klines?symbol=BTC-PERP&interval=1h&limit=50',
   );
   assert.equal(
     resolvePublicMarketUrl('get-ticker-24hr', { symbol: 'BTC-PERP' }),
-    'https://server-prod.hz.vestmarkets.com/v2/ticker/24hr?symbols=BTC-PERP',
+    'https://api-gateway.hz.vestmarkets.com/v3/ticker/24hr?symbols=BTC-PERP',
   );
   assert.equal(
     resolvePublicMarketUrl('get-funding-rates', { symbol: 'BTC-PERP' }),
-    'https://server-prod.hz.vestmarkets.com/v2/ticker/latest?symbols=BTC-PERP',
+    'https://api-gateway.hz.vestmarkets.com/v3/ticker/latest?symbols=BTC-PERP',
   );
 
   assert.equal(
@@ -307,13 +307,10 @@ test('public /v2 market API URLs, closePrice/markPrice notional resolution, fund
   );
 
   const mockFetch = async (url) => {
-    if (url.includes('/v2/depth')) {
-      return { ok: true, status: 200, json: async () => ({ bids: [['48624.23', '0.01']], asks: [['48626.01', '0.01']], ts_ms: 1 }) };
-    }
     if (url.includes('/v2/klines')) {
       return { ok: true, status: 200, json: async () => ({ data: [[1, 10, 11, 9, 10.5], [2, 10.5, 12, 10, 11], [3, 11, 13, 10, 12]] }) };
     }
-    if (url.includes('/v2/ticker/latest')) {
+    if (url.includes('/v3/ticker/latest')) {
       if (url.includes('NOFUND-PERP')) {
         return { ok: true, status: 200, json: async () => ({ tickers: [{ symbol: 'NOFUND-PERP', markPrice: '100' }] }) };
       }
@@ -334,7 +331,7 @@ test('public /v2 market API URLs, closePrice/markPrice notional resolution, fund
         }),
       };
     }
-    if (url.includes('/v2/ticker/24hr')) {
+    if (url.includes('/v3/ticker/24hr')) {
       return { ok: true, status: 200, json: async () => ({ tickers: [{ symbol: 'BTC-PERP', closePrice: '49900.00' }] }) };
     }
     return { ok: false, status: 404, json: async () => ({ detail: 'Not Found' }) };
@@ -347,7 +344,7 @@ test('public /v2 market API URLs, closePrice/markPrice notional resolution, fund
   const executor = createMcpExecutor({
     getSettings: () => s,
     bridgeCall: async (op, payload) => {
-      if (isPublicMarketOp(op)) return fetchPublicMarketApi(op, payload, mockFetch);
+      if (isPublicMarketOp(op)) return fetchPublicMarketApi(op, payload, mockFetch, FakeDepthSocket);
       if (op === 'navigate-symbol') return { ok: true, data: { navigatedTo: `/trade/${payload.symbol}` } };
       if (op === 'positions-close') return { ok: true, data: { closed: true, positionId: payload.body.positionId } };
       return { ok: true, data: {} };
@@ -561,4 +558,97 @@ test('swapping the primary session drops cached and in-flight account tokens', a
   observe(3);
   await read();
   assert.deepEqual(sent, [`Bearer ${issued.get('Bearer session2')}`, `Bearer ${issued.get('Bearer session3')}`]);
+});
+
+class FakeDepthSocket {
+  static closed = 0;
+  constructor() { queueMicrotask(() => this.onopen?.()); }
+  emit(msg) { this.onmessage?.({ data: JSON.stringify(msg) }); }
+  send(raw) {
+    const { method, params: [channel] } = JSON.parse(raw);
+    assert.equal(method, 'SUBSCRIBE');
+    const known = ['BTC-PERP@depth', 'AAPL-USD-PERP@depth'].includes(channel);
+    this.emit({ id: 1, result: null, subscription_outcomes: [{ status: known ? 'registered' : 'rejected', reason: known ? undefined : 'inactive_or_unknown_market' }] });
+    if (known) this.emit({ channel, tsMs: 1, data: { bids: Array(20).fill(['48624.23', '0.01']), asks: Array(20).fill(['48626.01', '0.01']), mid: '48625' } });
+  }
+  close() { FakeDepthSocket.closed += 1; }
+}
+
+const liveShapeFetch = async (url) => {
+  const u = new URL(url);
+  const sym = u.searchParams.get('symbols') || u.searchParams.get('symbol') || 'BTC-PERP';
+  const ok = (data) => ({ ok: true, status: 200, json: async () => data });
+  if (u.pathname === '/v3/exchangeInfo') return ok({ symbols: [{ symbol: 'AAPL-USD-PERP', displaySymbol: 'AAPL-PERP' }] });
+  if (!['BTC-PERP', 'AAPL-USD-PERP'].includes(sym)) return { ok: false, status: 400, json: async () => ({ code: 1121, msg: `unknown symbol: ${sym}` }) };
+  if (u.pathname === '/v3/ticker/24hr') return ok({ tickers: [{ symbol: sym, priceChange: '5', volume: '10' }] });
+  if (u.pathname === '/v3/ticker/latest') return ok({ tickers: [{ symbol: sym, markPrice: '1000', oneHrFundingRate: '0.0001' }] });
+  if (u.pathname === '/v2/klines') return ok({ data: [[1, 1], [3, 3], [2, 2]] });
+  return { ok: false, status: 404, json: async () => ({ message: 'Not Found' }) };
+};
+
+function liveShapeExecutor() {
+  const settings = createDefaultSettings();
+  settings.permissions.writeEnabled = true;
+  for (const tool of WRITE_TOOLS) settings.permissions.tools[tool.name] = true;
+  return createMcpExecutor({
+    getSettings: () => settings,
+    confirmWrite: async () => true,
+    bridgeCall: async (op, payload) => (isPublicMarketOp(op)
+      ? fetchPublicMarketApi(op, payload, liveShapeFetch, FakeDepthSocket)
+      : { ok: true, data: {} }),
+  });
+}
+
+test('tickers merge live prices into v3 24h stats and accept UI display symbols', async () => {
+  const { executeTool } = liveShapeExecutor();
+  const res = await executeTool('vest_get_tickers', { symbol: 'AAPL-PERP' });
+  assert.deepEqual(res.data.tickers, [{ symbol: 'AAPL-USD-PERP', markPrice: '1000', oneHrFundingRate: '0.0001', priceChange: '5', volume: '10' }]);
+  assert.equal((await executeTool('vest_get_funding_rates', { symbol: 'aapl' })).data.rates[0].symbol, 'AAPL-USD-PERP');
+  assert.equal((await executeTool('vest_get_tickers', { symbol: 'NOPE-PERP' })).error, 'unknown symbol: NOPE-PERP');
+  assert.equal(resolvePublicMarketUrl('get-ticker-24hr', { symbol: 'BTC/USD' }), null);
+  assert.equal(resolvePublicMarketUrl('get-klines', { symbol: 'BTC-PERP', interval: 'hourly' }), null);
+  const kl = await executeTool('vest_get_klines', { symbol: 'BTC-PERP', limit: 2 });
+  assert.deepEqual(kl.data.klines.map((c) => c[0]), [3, 2]);
+});
+
+test('orderbook reads one depth snapshot and closes the socket', async () => {
+  const { executeTool } = liveShapeExecutor();
+  const before = FakeDepthSocket.closed;
+  const res = await executeTool('vest_get_orderbook', { symbol: 'AAPL-PERP', limit: 5 });
+  assert.equal(res.data.symbol, 'AAPL-USD-PERP');
+  assert.equal(res.data.orderbook.bids.length, 5);
+  assert.equal(res.data.orderbook.ts_ms, 1);
+  assert.equal(FakeDepthSocket.closed - before, 2);
+  assert.match((await executeTool('vest_get_orderbook', { symbol: 'NOPE-PERP' })).error, /inactive_or_unknown_market/);
+});
+
+test('marketable short limits are capped at the live price', async () => {
+  const { executeTool } = liveShapeExecutor();
+  const args = { symbol: 'BTC-PERP', qty: 10, side: 'short', orderType: 'limit', price: 1 };
+  assert.equal((await executeTool('vest_place_order', args)).code, 'NOTIONAL_LIMIT_EXCEEDED');
+  assert.equal((await executeTool('vest_place_order', { ...args, qty: 0.1 })).data.notionalUsd, 100);
+  assert.equal((await executeTool('vest_place_order', { ...args, qty: 0.1, price: 2000 })).data.notionalUsd, 200);
+  assert.equal((await executeTool('vest_place_order', { ...args, symbol: 'NOPE-PERP' })).code, 'NOTIONAL_UNKNOWN');
+  assert.match((await executeTool('vest_place_order', { ...args, symbol: 'AAPL-PERP' })).error, /AAPL-USD-PERP/);
+});
+
+test('market closes drop stray prices and a failed TP reports the stop already placed', async () => {
+  const settings = createDefaultSettings();
+  settings.permissions.writeEnabled = true;
+  for (const tool of WRITE_TOOLS) settings.permissions.tools[tool.name] = true;
+  const bodies = [];
+  const { executeTool } = createMcpExecutor({
+    getSettings: () => settings,
+    confirmWrite: async () => true,
+    bridgeCall: async (op, { body }) => {
+      bodies.push(body);
+      return op === 'take-profit-create' ? { ok: false, error: 'bad trigger' } : { ok: true, data: { id: 'sl' } };
+    },
+  });
+  await executeTool('vest_close_position', { positionId: 'p', price: 5 });
+  await executeTool('vest_close_position', { positionId: 'p', price: 5, qty: 1 });
+  assert.ok(bodies.every((b) => !('price' in b) && !('limitPrice' in b)));
+  const res = await executeTool('vest_set_tp_sl', { positionId: 'p', stopPrice: 5, takeProfitPrice: 9 });
+  assert.equal(res.code, 'PARTIAL_TP_SL');
+  assert.deepEqual(res.data, { stopLoss: { id: 'sl' } });
 });

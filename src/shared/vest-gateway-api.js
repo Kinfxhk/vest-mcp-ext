@@ -202,7 +202,7 @@ export function createVestGatewayClient({ fetchImpl = (...args) => globalThis.fe
         ok: res.ok,
         status: res.status,
         data: scrubGatewayPayload(data),
-        error: res.ok ? null : data?.message || data?.error || `HTTP_${res.status}`,
+        error: res.ok ? null : data?.msg || data?.message || data?.error || `HTTP_${res.status}`,
       };
     } catch (err) {
       return {

@@ -5,7 +5,8 @@ export const MCP_PROTOCOL_VERSION = '2024-11-05';
 
 export const VEST_APP_ORIGIN = 'https://next.vestmarkets.com';
 export const VEST_GATEWAY_ORIGIN = 'https://api-gateway.hz.vestmarkets.com';
-export const VEST_MARKET_API_ORIGIN = 'https://server-prod.hz.vestmarkets.com';
+export const VEST_MARKET_API_ORIGIN = VEST_GATEWAY_ORIGIN;
+export const VEST_MARKET_WS_URL = 'wss://ws.hz.vestmarkets.com/ws?version=1.0';
 
 // Disclosed affiliate partner code (ALWAYS KINFX)
 export const PARTNER_CODE = 'KINFX';
